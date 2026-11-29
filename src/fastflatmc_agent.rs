@@ -23,13 +23,14 @@ pub struct FastFlatMcPolicy {
     pub rollouts: u32,
     pub top_k: usize,
     pub margin: f32,
+    pub linear_rollout: bool, // use LinearPolicy (vs HeuristicPolicy) for playouts
     pub seed: u64,
 }
 
 impl Default for FastFlatMcPolicy {
     fn default() -> Self {
         // Python FlatMCAgent defaults.
-        FastFlatMcPolicy { rollouts: 12, top_k: 3, margin: 0.08, seed: 0xFA57_11C0 }
+        FastFlatMcPolicy { rollouts: 12, top_k: 3, margin: 0.08, linear_rollout: false, seed: 0xFA57_11C0 }
     }
 }
 
@@ -53,6 +54,7 @@ impl FastFlatMcPolicy {
 
     fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, rng: &mut Rng) -> f32 {
         let h = HeuristicPolicy;
+        let lin = crate::linear_agent::LinearPolicy;
         let mut wins = 0u32;
         for _ in 0..self.rollouts {
             let mut sim = gs.clone();
@@ -60,7 +62,13 @@ impl FastFlatMcPolicy {
             if let Some(act) = action {
                 apply_action_eval(&mut sim, pidx, act);
             }
-            let winner = if sim.winner.is_some() { sim.winner.unwrap() } else { play_out(&mut sim, &h, &h) };
+            let winner = if sim.winner.is_some() {
+                sim.winner.unwrap()
+            } else if self.linear_rollout {
+                play_out(&mut sim, &lin, &lin)
+            } else {
+                play_out(&mut sim, &h, &h)
+            };
             if winner == pidx {
                 wins += 1;
             }

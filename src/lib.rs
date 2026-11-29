@@ -12,12 +12,14 @@ pub mod linear_agent;
 pub mod mcts_agent;
 pub mod flatmc_agent;
 pub mod fastflatmc_agent;
+pub mod wideflatmc_agent;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;
 use crate::mcts_agent::MctsPolicy;
 use crate::flatmc_agent::FlatMcPolicy;
 use crate::fastflatmc_agent::FastFlatMcPolicy;
+use crate::wideflatmc_agent::WideFlatMcPolicy;
 use crate::engine::{new_game, play_game};
 use crate::state::Flags;
 use rayon::prelude::*;
@@ -109,6 +111,8 @@ fn run_one(
             2 => Box::new(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             3 => Box::new(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             4 => Box::new(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            5 => Box::new(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            6 => Box::new(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             _ => Box::new(HeuristicPolicy),
         }
     }

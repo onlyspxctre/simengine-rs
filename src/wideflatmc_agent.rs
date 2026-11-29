@@ -1,0 +1,144 @@
+//! WideFlatMC: FlatMC that considers EVERY legal play, made affordable with
+//! successive halving.
+//!
+//! The weakness of FastFlatMc is that it only evaluates the heuristic's top_k
+//! candidates, so the best move can be outside its menu and it mostly defers to
+//! the heuristic. WideFlatMC removes that ceiling: it screens ALL legal actions
+//! (plus Pass) at a small rollout budget, keeps the top fraction, re-evaluates
+//! survivors at a larger budget, and repeats. This spends deep rollouts only on
+//! contenders while never excluding a legal play up front, so it can find moves
+//! the heuristic would never propose, which is what makes it a genuinely strong
+//! (not merely independent) referee.
+//!
+//! It also uses a small override margin (it trusts its own deep estimates rather
+//! than deferring to the heuristic), since the final rung has enough rollouts to
+//! be low-noise.
+
+use crate::action::{Action, AttackerInfo, Policy};
+use crate::agents::{heuristic_block_plan, HeuristicPolicy};
+use crate::engine::{apply_action_eval, play_out};
+use crate::registry::card_def;
+use crate::state::{GameState, Rng};
+use crate::types::*;
+
+pub struct WideFlatMcPolicy {
+    /// Successive-halving rungs: (rollouts, keep_count). All candidates run at
+    /// rung 0; the top keep_count advance to rung 1 with more rollouts; etc.
+    pub rungs: Vec<(u32, usize)>,
+    pub linear_rollout: bool,
+    pub seed: u64,
+}
+
+impl Default for WideFlatMcPolicy {
+    fn default() -> Self {
+        // screen everything at 6 rollouts, keep best 6 -> 16 rollouts, keep best 3 -> 40.
+        WideFlatMcPolicy {
+            rungs: vec![(6, 6), (16, 3), (40, 1)],
+            linear_rollout: false,
+            seed: 0x1DE_F1A7,
+        }
+    }
+}
+
+impl WideFlatMcPolicy {
+    fn determinize(&self, gs: &mut GameState, root: usize, rng: &mut Rng) {
+        let opp = 1 - root;
+        let tokens: Vec<_> = gs.players[opp].hand.iter().filter(|c| card_def(c.id).is_token).cloned().collect();
+        let nontok: Vec<_> = gs.players[opp].hand.iter().filter(|c| !card_def(c.id).is_token).cloned().collect();
+        gs.players[opp].main_deck.extend(nontok.iter().cloned());
+        let deck = &mut gs.players[opp].main_deck;
+        rng.shuffle(deck);
+        let redraw = nontok.len().min(gs.players[opp].main_deck.len());
+        let mut new_hand = tokens;
+        for _ in 0..redraw {
+            new_hand.push(gs.players[opp].main_deck.remove(0));
+        }
+        gs.players[opp].hand = new_hand;
+        let my_deck = &mut gs.players[root].main_deck;
+        rng.shuffle(my_deck);
+    }
+
+    fn evaluate(&self, gs: &GameState, pidx: usize, action: Action, rollouts: u32, rng: &mut Rng) -> f32 {
+        let h = HeuristicPolicy;
+        let lin = crate::linear_agent::LinearPolicy;
+        let mut wins = 0u32;
+        for _ in 0..rollouts {
+            let mut sim = gs.clone();
+            self.determinize(&mut sim, pidx, rng);
+            if !matches!(action, Action::Pass) {
+                apply_action_eval(&mut sim, pidx, action);
+            }
+            let winner = if sim.winner.is_some() {
+                sim.winner.unwrap()
+            } else if self.linear_rollout {
+                play_out(&mut sim, &lin, &lin)
+            } else {
+                play_out(&mut sim, &h, &h)
+            };
+            if winner == pidx {
+                wins += 1;
+            }
+        }
+        wins as f32 / rollouts as f32
+    }
+}
+
+impl Policy for WideFlatMcPolicy {
+    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        if actions.len() <= 1 {
+            return 0;
+        }
+        let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
+        let h = HeuristicPolicy;
+        // Baseline: the heuristic's choice. We only override it if a candidate
+        // beats it by a margin at the deepest rung, so we don't chase screening
+        // noise (this anchoring is what makes FlatMC not degenerate).
+        let top = h.choose_action(gs, pidx, actions);
+
+        // Candidate pool = ALL legal actions; screen via successive halving.
+        let mut pool: Vec<usize> = (0..actions.len()).collect();
+        let mut scores: Vec<(usize, f32)> = Vec::new();
+        for (ri, &(rollouts, keep)) in self.rungs.iter().enumerate() {
+            scores = pool
+                .iter()
+                .map(|&i| (i, self.evaluate(gs, pidx, actions[i], rollouts, &mut rng)))
+                .collect();
+            scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            if ri + 1 < self.rungs.len() {
+                // Always keep the heuristic's top pick in the running so we have a
+                // fair baseline to compare against at the final rung.
+                let k = keep.min(scores.len()).max(1);
+                let mut next: Vec<usize> = scores.iter().take(k).map(|&(i, _)| i).collect();
+                if !next.contains(&top) {
+                    next.push(top);
+                }
+                pool = next;
+            }
+        }
+        // Deep-rung win rate of the heuristic's pick (baseline).
+        let margin = 0.06f32;
+        let top_wr = scores.iter().find(|&&(i, _)| i == top).map(|&(_, s)| s)
+            .unwrap_or_else(|| self.evaluate(gs, pidx, actions[top], self.rungs.last().unwrap().0, &mut rng));
+        // Best candidate only wins if it beats the baseline by the margin.
+        if let Some(&(bi, bwr)) = scores.first() {
+            if bi != top && bwr > top_wr + margin {
+                return bi;
+            }
+        }
+        top
+    }
+
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+        heuristic_block_plan(gs, pidx, attackers)
+    }
+    fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
+        gs.players[pidx].hand.iter().enumerate()
+            .filter(|(_, c)| card_def(c.id).total_cost() > 3)
+            .map(|(i, _)| i).collect()
+    }
+    fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
+        idx.sort_by_key(|&i| card_def(gs.players[pidx].hand[i].id).total_cost());
+        idx.into_iter().take(n).collect()
+    }
+}
