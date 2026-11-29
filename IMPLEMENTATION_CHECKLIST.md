@@ -1,0 +1,117 @@
+# Rust Engine Implementation Checklist (to reach feature-complete, pre-parity)
+
+Source of truth: card_game.tex. Reference: card-game-simengine (Python).
+Parity (win-rate matrix) evaluation is DEFERRED until every item below is done,
+because a half-implemented card pool makes the matrix meaningless.
+
+## Legend
+- [ ] not done
+- [x] done
+- (vanilla) = correctly needs no hook (plain body / handled passively already)
+
+## A. Engine subsystems still missing
+
+- [ ] **Stack + priority + response windows.** Currently spells resolve
+  immediately on play. Need: push-to-stack, both-players-pass resolution,
+  response windows on own-turn (empty-stack) and opp-turn (Fast in response),
+  and the attack-step defender windows (before/after blockers).
+- [ ] **Interrupts** (depend on the stack):
+  - [ ] Sand Monster (Instant, negate a spell -> top of caster's deck, summon 2/1)
+  - [ ] Counterspell (flag-gated; negate a spell) [not in v11 pool but keep]
+  - [ ] Dispell (negate Node/Rune/Arena on play or activation)
+  - [ ] Death Ward (Rune; reveal to negate lethal hero damage; Dispellable)
+- [ ] **Spell speeds enforced** (Slow/Fast/Instant legality by phase/turn/stack).
+  Currently action phase lets any affordable card be played; need speed gating
+  so Fast/Instant only play at legal windows and opp-turn plays exist.
+- [ ] **Shifting Entropy speed effects** (Node): your Slow->Fast; opponents'
+  Instant->Fast and Fast->Slow. Requires the speed system.
+- [ ] **Timeline Remnant static**: "everything your opponent does is Slow."
+  Requires the speed system.
+- [ ] **Activated abilities** (tap abilities on the stack / as mana):
+  - [ ] Scarlet Defect (Instant: gain 1R, destroy self)
+  - [ ] Farmer of the Prairie (Instant: gain 1 gray)
+  - [ ] Chromatic Golem (Slow: gain 1 any color)
+  - [ ] Fruit of Eternality (Slow tap: heal 3)  [heal-on-slumber already done]
+  - [ ] Junk Golem (play from graveyard: tap source + mana)
+- [ ] **Warped Reality (Arena)**: end-phase hand size = sources controlled.
+- [ ] **Lightning (Arena)**: draw-phase choice (pay 2 gray / take 2 / take 12 to destroy).
+- [ ] **Weapon equip -> graveyard of replaced weapon** (currently drops silently).
+- [ ] **Kingslayer Wither** on destruction: return to hand -1 atk, exile at 0.
+- [ ] **Hero can attack a PATRON** (weapons/Vindicator target patrons). Currently
+  hero only swings face unless force-blocked. Sand Spear needs solo patron attacks.
+- [ ] **Shackling Chains 3-target + fire/lightning copy** (single-target stub now).
+- [ ] **The Grim Reaper shared +1/+0 bonus** across reapers (partially: bonus
+  applied at summon; verify multiple-reaper stacking matches Python).
+- [ ] **Predict (X)** mechanic (look at top X, reorder/bottom): Scholar,
+  Clairvoyant Mage, Ancient Prophecy (currently Prophecy is a 6-dmg stub).
+
+## B. Card hooks still needed (non-vanilla)
+
+### Neutral
+- [ ] Junk Golem (graveyard-cast ability) — engine support above
+- [ ] Chromatic Golem (mana ability) — engine support above
+- [ ] Scarlet Defect (mana ability) — engine support above
+- [ ] Farmer of the Prairie (mana ability) — engine support above
+- [x] The Grim Reaper (summon bonus; verify stacking)  [[partial]]
+- (vanilla) Greedy Goblin — BUT Greed(1) draw-a-card alt-cost [ ] needs alt-mode
+- (vanilla) Ogre of the Acre, Rockfaced Troll, Vengeful Dragon*
+- [ ] Vengeful Dragon cost_override (−1 per Dragon in graveyard)
+
+### Tokens
+- (vanilla) Mana Shield Token, Cosmic Eradicator
+- [x] Prismatic Crystal
+
+### Legion
+- [x] Scorn, Flurry, Decapitate, Flame Spear, Spoils of War
+- [ ] Shackling Chains (3-target + copy) — see engine
+- [x] Death Ward? NO — needs Rune/stack (listed above)
+- [ ] Crimson Stained Axe (self-dmg to attack: done in combat; verify)
+- [ ] Kingslayer (multi-attack + Wither) — multi-attack done? verify; Wither no
+- (vanilla) Crimson Cavalier, Heedless Legionnaire, Minotaur
+- [ ] Drakespotter (Bloom: exile a Dragon from deck, playable this turn)
+- [x] Scarlet Vanguard (enrage), Wartorn Barbarian (enrage+ladder), Chained Dragon (enrage)
+- [x] Scarlet Outrider (attack trigger)
+
+### Ankhena
+- [x] Thriving Trades, Time Passage, Eclipse the Sun, Eternal Slumber
+- [ ] Shifting Entropy (Node speed effects) — engine
+- [ ] Warped Reality (Arena) — engine
+- [x] The Godrays (Hardened via hardened_amount; Node passive — verify duration)
+- [ ] Entropic Reversal (swap graveyard and deck; exile self)
+- (vanilla) Embalmed Corpse (Feeble body)
+- [ ] Dustbound Scavenger (Bloom: mill 2 OR reclaim slumber card)
+- [x] Fruit of Eternality (heal-on-slumber) + [ ] tap-heal ability
+- [ ] Sand Monster (interrupt) — engine
+- [ ] Sentinel of Ritual (Bloom: add/remove a counter on a target)
+- [ ] Displaced Warrior (alt-cast: 1Y + Slumber(3))
+- [x] Timeline Remnant body — [ ] static "opponent is Slow" effect (engine)
+- [ ] Timeless Champion (Spellguard + immune already in data; verify untargetable)
+- [x] Slumbering Dragon (bloom slumber 3)
+- [x] Destroyer of Timelines (mill 10 + skip)
+- [ ] Sand Spear (weapon: First Strike/Vindicator + slumber-on-hero-attack-patron)
+  — partially done; needs hero-attacks-patron support
+
+### Arcadia
+- [x] Mana Slice, Mana Shield, Flash of Knowledge, Repress, Meteor Shower, Banish
+- [ ] Ancient Prophecy (real Predict(3) + 2 dmg per bottomed) — currently 6-dmg stub
+- [ ] Dispell (interrupt) — engine
+- [ ] Lightning (Arena) — engine
+- [ ] Mind Scramble (opponent Predict 2 "scramble") — needs Predict
+- [ ] Retrospection (exile a graveyard spell, cast it this turn)
+- [ ] Galactic Collapse (exile all other patrons, summon 10/10) — vaulted in v11 but implement
+- (vanilla) Scholar of Arcadia body — [ ] Bloom Predict(1)
+- (vanilla) Manaborn Centipede — [ ] +1/+1 on Corrupt cast (v11 card)
+- (vanilla) Beta Defender, Null Golem (Spellguard in data)
+- [ ] Clairvoyant Mage (Bloom: Predict(3), exile top, draw)
+- [ ] Alpha Defender (Instant, exile a friendly card to play) — mostly a body; the
+  exile cost + Instant-in-attack-step timing
+- [x] Omega Defender (X = spells in gy, via current_attack) — verify destroy->exile
+
+## C. Agent capability (after mechanics)
+- [ ] Targeting for all removal (partial), activated abilities, alt-casts
+- [ ] Mana-holding for instants on opp turn (needs opp-turn play)
+- [ ] Block/forced-block tuning
+- [ ] Mulligan per archetype
+
+## Done-criterion for "feature complete"
+Every box in A and B checked (C is tuning). THEN evaluate parity.
