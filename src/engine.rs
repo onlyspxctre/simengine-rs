@@ -65,6 +65,7 @@ pub fn new_game(
         grim_reaper_bonus: 0,
         skip_opponent_turn_owner: None,
         stack: Vec::new(),
+        overrides: std::collections::HashMap::new(),
     }
 }
 
@@ -111,6 +112,8 @@ impl GameState {
             tapped: false,
             attacked_this_turn: 0,
             temp_keywords: 0,
+            kw_add: 0,
+            kw_remove: 0,
         });
     }
 
@@ -264,14 +267,17 @@ impl GameState {
     pub fn summon_patron(&mut self, pidx: usize, id: CardId) -> u32 {
         let d = card_def(id);
         let uid = self.new_uid();
+        let ov = self.overrides.get(&id).copied().unwrap_or_default();
+        let atk = ov.attack.unwrap_or(d.attack);
+        let vit = ov.vitality.unwrap_or(d.vitality);
         self.players[pidx].board.push(Patron {
             uid,
             id,
             owner: pidx,
             controller: pidx,
-            base_attack: d.attack,
-            max_vitality: d.vitality,
-            vitality: d.vitality,
+            base_attack: atk,
+            max_vitality: vit,
+            vitality: vit,
             plus_counters: 0,
             shackle_counters: 0,
             slumber_counters: 0,
@@ -279,6 +285,8 @@ impl GameState {
             tapped: false,
             attacked_this_turn: 0,
             temp_keywords: 0,
+            kw_add: ov.kw_add,
+            kw_remove: ov.kw_remove,
         });
         card_hooks(id).on_bloom(self, pidx, uid);
         uid
@@ -1309,8 +1317,8 @@ fn apply_response<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pi
         }
         let c = gs.players[pidx].hand[hand_idx].clone();
         let d = card_def(c.id);
-        // Only Fast/Instant cards are legal responses.
-        let base = speed_code(d.speed);
+        // Only Fast/Instant cards are legal responses (honor per-game speed override).
+        let base = gs.overrides.get(&c.id).and_then(|o| o.speed).unwrap_or(speed_code(d.speed));
         let eff = gs.effective_speed(pidx, base);
         if eff == 0 {
             return false;
@@ -1399,10 +1407,14 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
                 let uid = gs.new_uid();
                 gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
             }
+            let ov = gs.overrides.get(&c.id).copied().unwrap_or_default();
+            let w_atk = ov.attack.unwrap_or(d.attack);
+            let w_dur = ov.durability.unwrap_or(d.durability);
             gs.players[pidx].weapon = Some(Weapon {
                 uid: c.uid, id: c.id, owner: pidx,
-                attack: (d.attack - c.wither_penalty).max(1),
-                durability: d.durability, wither_penalty: c.wither_penalty,
+                attack: (w_atk - c.wither_penalty).max(1),
+                durability: w_dur, wither_penalty: c.wither_penalty,
+                kw_add: ov.kw_add, kw_remove: ov.kw_remove,
             });
         }
         Kind::Spell => match d.spell_subtype {

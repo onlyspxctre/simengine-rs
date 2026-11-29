@@ -158,6 +158,62 @@ fn flags_from_dict(d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>) -> Flags {
     f
 }
 
+fn kw_bit(name: &str) -> u16 {
+    match name {
+        "Haste" => Keywords::HASTE,
+        "First Strike" => Keywords::FIRST_STRIKE,
+        "Cleaving" => Keywords::CLEAVING,
+        "Menacing" => Keywords::MENACING,
+        "Vindicator" => Keywords::VINDICATOR,
+        "Can't Block" => Keywords::CANT_BLOCK,
+        "Feeble" => Keywords::FEEBLE,
+        "Spellguard" => Keywords::SPELLGUARD,
+        "Evanescent" => Keywords::EVANESCENT,
+        "Enrage" => Keywords::ENRAGE,
+        "Wither" => Keywords::WITHER,
+        _ => 0,
+    }
+}
+
+/// Build per-card overrides from Python dict {name: {attack, vitality,
+/// durability, kw_add:[names], kw_remove:[names], speed:"Slow|Fast|Instant"}}.
+fn overrides_from_dict(
+    d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<std::collections::HashMap<CardId, crate::state::CardOverride>> {
+    use pyo3::types::{PyDictMethods, PyAnyMethods};
+    let mut out = std::collections::HashMap::new();
+    let d = match d { Some(d) => d, None => return Ok(out) };
+    for (k, v) in d.iter() {
+        let name: String = k.extract()?;
+        let id = match crate::registry::id_by_name(&name) {
+            Some(i) => i,
+            None => return Err(pyo3::exceptions::PyKeyError::new_err(format!("unknown card: {name}"))),
+        };
+        let od: pyo3::Bound<'_, pyo3::types::PyDict> = v.extract()?;
+        let mut o = crate::state::CardOverride::default();
+        if let Ok(Some(x)) = od.get_item("attack") { o.attack = x.extract::<i32>().ok(); }
+        if let Ok(Some(x)) = od.get_item("vitality") { o.vitality = x.extract::<i32>().ok(); }
+        if let Ok(Some(x)) = od.get_item("durability") { o.durability = x.extract::<i32>().ok(); }
+        if let Ok(Some(x)) = od.get_item("speed") {
+            if let Ok(s) = x.extract::<String>() {
+                o.speed = Some(match s.as_str() { "Fast" => 1, "Instant" => 2, _ => 0 });
+            }
+        }
+        if let Ok(Some(x)) = od.get_item("kw_add") {
+            if let Ok(list) = x.extract::<Vec<String>>() {
+                for n in list { o.kw_add |= kw_bit(&n); }
+            }
+        }
+        if let Ok(Some(x)) = od.get_item("kw_remove") {
+            if let Ok(list) = x.extract::<Vec<String>>() {
+                for n in list { o.kw_remove |= kw_bit(&n); }
+            }
+        }
+        out.insert(id, o);
+    }
+    Ok(out)
+}
+
 fn run_one(
     deck0: &[(CardId, i32)],
     color0: Faction,
@@ -166,9 +222,11 @@ fn run_one(
     color1: Faction,
     agent1: u8,
     flags: Flags,
+    overrides: &std::collections::HashMap<CardId, crate::state::CardOverride>,
     seed: u64,
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
+    gs.overrides = overrides.clone();
     // agent codes: 0 heuristic, 1 linear, 2 mcts
     fn mk(code: u8, seed: u64, seat: u8) -> Box<dyn crate::action::Policy> {
         match code {
@@ -190,7 +248,7 @@ fn run_one(
 /// (deck0 dict, color0, agent0, deck1 dict, color1, agent1, seed). flags shared.
 /// Returns a list of winning seat indices (0/1).
 #[pyfunction]
-#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None))]
+#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None, overrides=None))]
 #[allow(clippy::too_many_arguments)]
 fn play_batch(
     py: Python<'_>,
@@ -202,16 +260,18 @@ fn play_batch(
     agent1: u8,
     seeds: Vec<u64>,
     flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+    overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
 ) -> PyResult<Vec<usize>> {
     let d0 = parse_deck(deck0)?;
     let d1 = parse_deck(deck1)?;
     let c0 = parse_color(color0);
     let c1 = parse_color(color1);
     let flags = flags_from_dict(flags);
+    let ovr = overrides_from_dict(overrides)?;
     let results = py.detach(|| {
         seeds
             .par_iter()
-            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, s))
+            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, &ovr, s))
             .collect::<Vec<usize>>()
     });
     Ok(results)

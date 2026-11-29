@@ -42,6 +42,9 @@ pub struct Patron {
     pub tapped: bool,
     pub attacked_this_turn: i32,
     pub temp_keywords: u16,
+    /// Permanent keyword overrides baked at summon from per-game card overrides.
+    pub kw_add: u16,
+    pub kw_remove: u16,
 }
 
 impl Patron {
@@ -72,7 +75,10 @@ impl Patron {
         if self.is_asleep() {
             return false;
         }
-        if self.def().keywords.has(flag) || (self.temp_keywords & flag != 0) {
+        if self.kw_remove & flag != 0 {
+            return false;
+        }
+        if self.def().keywords.has(flag) || (self.temp_keywords & flag != 0) || (self.kw_add & flag != 0) {
             return true;
         }
         // Wartorn Barbarian keyword ladder from +1/+1 counters.
@@ -131,6 +137,8 @@ pub struct Weapon {
     pub attack: i32,
     pub durability: i32,
     pub wither_penalty: i32,
+    pub kw_add: u16,
+    pub kw_remove: u16,
 }
 impl Weapon {
     pub fn def(&self) -> &'static CardDef {
@@ -140,7 +148,10 @@ impl Weapon {
         self.def().name
     }
     pub fn has_keyword(&self, flag: u16) -> bool {
-        self.def().keywords.has(flag)
+        if self.kw_remove & flag != 0 {
+            return false;
+        }
+        self.def().keywords.has(flag) || (self.kw_add & flag != 0)
     }
 }
 
@@ -303,6 +314,21 @@ pub struct GameState {
     pub grim_reaper_bonus: i32,
     pub skip_opponent_turn_owner: Option<usize>,
     pub stack: Vec<StackItem>,
+    /// Per-game card stat/keyword/speed overrides (for historical presets like
+    /// v1 that change card power). Keyed by CardId. Empty = use registry defaults.
+    pub overrides: std::collections::HashMap<CardId, CardOverride>,
+}
+
+/// Per-card override applied at summon/equip and for speed legality. None fields
+/// keep the registry default.
+#[derive(Clone, Copy, Default)]
+pub struct CardOverride {
+    pub attack: Option<i32>,
+    pub vitality: Option<i32>,
+    pub durability: Option<i32>,
+    pub kw_add: u16,
+    pub kw_remove: u16,
+    pub speed: Option<u8>, // 0 slow, 1 fast, 2 instant
 }
 
 /// An item on the stack: a spell/permanent being cast, or an activated ability.
