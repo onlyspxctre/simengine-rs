@@ -538,6 +538,34 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     if any_attacker || can_hero {
         out.push(Action::Attack { attacker_set: 0 });
     }
+    // Sand Spear / Vindicator weapon: hero can solo-attack a specific enemy patron.
+    if can_hero {
+        let w = p.weapon.as_ref().unwrap();
+        if w.has_keyword(Keywords::VINDICATOR) {
+            for et in gs.players[opp].board.iter() {
+                if et.can_be_forced_to_block() {
+                    out.push(Action::HeroAttackPatron { target_uid: et.uid });
+                }
+            }
+        }
+    }
+    // Activated tap abilities (mana dorks + Fruit tap-heal).
+    for pt in p.board.iter() {
+        if pt.is_asleep() || pt.tapped {
+            continue;
+        }
+        match pt.name() {
+            "Scarlet Defect" | "Farmer of the Prairie" | "Chromatic Golem" => {
+                out.push(Action::ActivateAbility { patron_uid: pt.uid });
+            }
+            "Fruit of Eternality" => {
+                if gs.players[pidx].vitality < gs.flags.hero_heal_cap {
+                    out.push(Action::ActivateAbility { patron_uid: pt.uid });
+                }
+            }
+            _ => {}
+        }
+    }
     out
 }
 
@@ -636,9 +664,92 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
         }
-        Action::ActivateAbility { patron_uid } => {
-            let _ = patron_uid; // wired with mana-dork cards
+        Action::HeroAttackPatron { target_uid } => {
+            hero_attack_patron(gs, pidx, target_uid);
         }
+        Action::ActivateAbility { patron_uid } => {
+            activate_ability(gs, pidx, patron_uid);
+        }
+    }
+}
+
+/// Hero solo-attacks an enemy patron via a Vindicator weapon (Sand Spear).
+/// First Strike / Slumber-on-hit (Sand Spear) apply. Spends 1 durability.
+fn hero_attack_patron(gs: &mut GameState, atk: usize, target_uid: u32) {
+    if gs.winner.is_some() || gs.players[atk].weapon.is_none() || gs.players[atk].hero_attacks_this_turn != 0 {
+        return;
+    }
+    let def = 1 - atk;
+    let (tp, _ti) = match gs.find_patron(target_uid) {
+        Some(x) if x.0 == def => x,
+        _ => return,
+    };
+    let (w_atk, w_fs, is_sand_spear, w_name) = {
+        let w = gs.players[atk].weapon.as_ref().unwrap();
+        (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.name() == "Sand Spear", w.name())
+    };
+    let _ = w_name;
+    gs.players[atk].hero_attacks_this_turn += 1;
+    gs.in_attack_step = true;
+    let blk_dmg = gs.find_patron(target_uid).map(|(p, i)| gs.players[p].board[i].current_attack(gs)).unwrap_or(0);
+    if w_fs {
+        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false);
+        let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
+        if alive && gs.winner.is_none() {
+            gs.apply_hero_damage(atk, blk_dmg);
+        }
+    } else {
+        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false);
+        if gs.winner.is_none() {
+            gs.apply_hero_damage(atk, blk_dmg);
+        }
+    }
+    // Sand Spear post-attack Slumber(2).
+    if is_sand_spear {
+        let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
+        if alive {
+            gs.grant_slumber(def, target_uid, 2);
+        }
+    }
+    // Durability.
+    if let Some(w) = gs.players[atk].weapon.as_mut() {
+        w.durability -= 1;
+        if w.durability <= 0 {
+            gs.players[atk].weapon = None;
+        }
+    }
+    gs.check_deaths();
+    gs.in_attack_step = false;
+}
+
+/// Activated tap abilities: mana dorks and Fruit of Eternality's heal.
+fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
+    let (p, i) = match gs.find_patron(uid) {
+        Some(x) if x.0 == pidx => x,
+        _ => return,
+    };
+    if gs.players[p].board[i].is_asleep() || gs.players[p].board[i].tapped {
+        return;
+    }
+    match gs.players[p].board[i].name() {
+        "Scarlet Defect" => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_colored += 1;
+            gs.destroy_patron(p, i);
+        }
+        "Farmer of the Prairie" => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_neutral += 1;
+        }
+        "Chromatic Golem" => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_colored += 1;
+        }
+        "Fruit of Eternality" => {
+            gs.players[p].board[i].tapped = true;
+            gs.heal_hero(pidx, 3);
+        }
+        _ => {}
     }
 }
 

@@ -27,6 +27,8 @@ pub enum Action {
     Attack {
         attacker_set: u32, // index into a side table of attacker lists
     },
+    /// Hero solo-attacks a specific enemy patron (Sand Spear / Vindicator weapon).
+    HeroAttackPatron { target_uid: u32 },
     /// Activate a patron's tap ability (mana dorks, Fruit of Eternality).
     ActivateAbility { patron_uid: u32 },
 }

@@ -95,7 +95,23 @@ fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
                 base
             }
         }
-        Action::ActivateAbility { .. } => 0.5,
+        Action::ActivateAbility { patron_uid } => {
+            // Fruit heal when hurt; mana dorks only when they enable a play (approx: small value).
+            let name = gs.find_patron(*patron_uid).map(|(p,i)| gs.players[p].board[i].name()).unwrap_or("");
+            match name {
+                "Fruit of Eternality" => if gs.players[pidx].vitality <= 24 { 3.0 } else { -1.0 },
+                _ => 0.2,
+            }
+        }
+        Action::HeroAttackPatron { target_uid } => {
+            // Sand Spear slumbering/killing a threat: value the threat removed.
+            if let Some((tp, i)) = gs.find_patron(*target_uid) {
+                let th = threat(gs, tp, i);
+                th + 2.0
+            } else {
+                0.0
+            }
+        }
     }
 }
 
