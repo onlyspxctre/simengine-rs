@@ -1,0 +1,47 @@
+# Arcadia dominance audit (Rust vs Python)
+
+## The discrepancy (confirmed current)
+- Python engine + Python Linear self-play: Control Arcadia 43.6% (WORST deck).
+- Rust engine + Rust Linear self-play: Control Arcadia ~90% (BEST deck).
+- Same deck lists, same card data, same 21 weights. Opposite verdict.
+
+## Ablation (Rust, Linear): what drives Arcadia's Rust win rate
+Leave-one-out (replace card with cost-matched neutral), biggest WR drop:
+  Null Golem   -7.8 | Mana Slice -6.8 | Mana Shield -4.2 | Repress -4.2 | Clairvoyant -2.7
+Bombs (Banish, Omega, Lightning, Alpha) contribute ~0 or negative.
+=> Arcadia's strength is the cheap efficient core (resilient Spellguard body,
+   cheap removal, defensive tokens, card draw), not one oppressive bomb.
+
+## Tex/engine audit of the standout cards (against card_game.tex)
+- Null Golem / Spellguard: IDENTICAL in both engines (targeted spells can't hit;
+  non-targeting can). Faithful. Not the cause.
+- Mana Slice: both deal 2 to a patron. Python ALSO restores 1 blue mana when cast
+  out of turn; Rust omits that refund -> Rust Mana Slice is slightly WEAKER.
+  Wrong direction to explain Rust's Arcadia dominance.
+- Mana Shield: two 0/3 tokens in both. Faithful.
+- Combat (simultaneous damage, hero-vs-blocker retaliation, blk_dmg captured
+  pre-combat): faithful in both.
+
+## Conclusion: most likely an AGENT divergence, not an engine-rules bug
+- Rust Linear lifts Arcadia to 97% over the heuristic field, vs 60-77% for the
+  other decks -> Arcadia gets a DISPROPORTIONATE lift from the Rust agent.
+- Rust LinearPolicy makes NO stack responses (default None), so it's not superior
+  instant-speed play either.
+- All four Rust agents (Linear, MCTS, FlatMC, WideFlatMC) favor Arcadia because
+  they share Rust-agent DNA: the control-tuned heuristic (rollout/baseline for
+  the MC agents) and the 21-eval both lean defensive. Python's agents don't.
+- The 21 weights were fit on PYTHON self-play; transplanted into Rust's decoupled
+  one-step agent they appear to over-value Arcadia's stable-board / stall states.
+
+=> The engines look faithful on the audited interactions. The Rust-vs-Python
+   Arcadia gap is most consistent with the Rust agents over-piloting Arcadia's
+   defensive game (shared pro-defense lean), NOT a mis-implemented rule.
+   Not 100% certain: a subtle unaudited shared-mechanic difference can't be fully
+   excluded, but the evidence (faithful cards+combat, disproportionate agent lift,
+   no stack use) points at agents.
+
+## Implication
+Neither engine's Arcadia number is "truth". Python says 43.6%, Rust says ~90%,
+and the gap traces to agent behavior, not rules. The honest band for Arcadia
+under strong play is WIDE and unresolved; this is the kind of thing only human
+playtesters (or a much stronger, agent-agnostic solver) can settle.
