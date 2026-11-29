@@ -146,6 +146,11 @@ impl CardHooks for SlumberingDragon {
     fn on_bloom(&self, gs: &mut GameState, pidx: usize, uid: u32) {
         gs.grant_slumber(pidx, uid, 3);
     }
+    fn cost_override(&self, gs: &GameState, pidx: usize) -> Option<(i32, i32)> {
+        // Costs (10 - cards in graveyard) blue, min 0.
+        let gy = gs.players[pidx].graveyard.len() as i32;
+        Some(((10 - gy).max(0), 0))
+    }
 }
 
 pub struct FruitOfEternality;
@@ -206,6 +211,9 @@ impl CardHooks for EclipseTheSun {
                 if pt.slumber_counters > 0 {
                     pt.slumber_counters = 0;
                     pt.summoning_sick = !haste;
+                    if haste {
+                        pt.temp_keywords |= Keywords::HASTE;
+                    }
                 }
             }
         }
@@ -493,23 +501,24 @@ impl CardHooks for VengefulDragon {
 pub struct GalacticCollapse;
 impl CardHooks for GalacticCollapse {
     fn on_resolve(&self, gs: &mut GameState, pidx: usize, _uid: u32, _t: TargetInfo) {
-        // Exile all other patrons, summon a 10/10 Can't Block for the caster.
+        // Exile all OTHER patrons (immune_exile_obliterate patrons survive), then
+        // summon a 10/10 Can't Block for the caster.
         for oidx in 0..2 {
-            // exile all (tokens just vanish; non-tokens to exile)
-            let patrons: Vec<CardInst> = gs.players[oidx]
-                .board
-                .drain(..)
-                .map(|p| CardInst { uid: p.uid, id: p.id, owner: p.owner, wither_penalty: 0 })
-                .collect();
-            for c in patrons {
-                if !c.def().is_token {
+            let mut kept: Vec<Patron> = Vec::new();
+            let drained: Vec<Patron> = gs.players[oidx].board.drain(..).collect();
+            for p in drained {
+                if p.def().immune_exile_obliterate {
+                    kept.push(p); // survives Galactic Collapse
+                } else if !p.def().is_token {
+                    let c = CardInst { uid: p.uid, id: p.id, owner: p.owner, wither_penalty: 0 };
                     gs.move_to_exile(c.owner, c);
                 }
+                // tokens just vanish
             }
+            gs.players[oidx].board = kept;
         }
         if let Some(id) = crate::registry::id_by_name("Cosmic Eradicator") {
             gs.summon_patron(pidx, id);
-            // summon_patron sets summoning_sick; Cosmic Eradicator has no Haste, correct.
         }
     }
 }

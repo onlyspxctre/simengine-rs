@@ -14,6 +14,8 @@ pub mod mcts_agent;
 pub mod flatmc_agent;
 pub mod fastflatmc_agent;
 pub mod wideflatmc_agent;
+#[cfg(test)]
+mod tests;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;

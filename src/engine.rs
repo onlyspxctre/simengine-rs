@@ -413,6 +413,16 @@ fn finalize(gs: &mut GameState) {
     }
 }
 
+/// Test-only helper: run just the mulligan/setup (grants P2 Prismatic Crystal).
+#[doc(hidden)]
+pub fn play_out_setup_for_test(gs: &mut GameState) {
+    struct Keep;
+    impl Policy for Keep {
+        fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+    }
+    setup_mulligan(gs, &Keep, &Keep);
+}
+
 fn setup_mulligan<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) {
     for (pidx, count) in [(0usize, 5usize), (1usize, 6usize)] {
         for _ in 0..count {
@@ -1471,15 +1481,18 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
                 gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
             }
             SpellSubtype::None => {
-                if d.card_type.contains("Corrupt") {
-                    for pt in gs.players[pidx].board.iter_mut() {
-                        if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
-                            pt.plus_counters += 1; pt.max_vitality += 1; pt.vitality += 1;
-                        }
-                    }
-                }
+                // (Corrupt-cast trigger for Manaborn Centipede fires on CAST in the
+                // main play path, not here, to avoid double-triggering.)
                 card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
-                gs.move_to_graveyard(pidx, c);
+                // Token spells (Prismatic Crystal) vanish rather than going to the graveyard.
+                // Entropic Reversal exiles itself (per card text / flag).
+                if d.is_token {
+                    // vanish
+                } else if d.name == "Entropic Reversal" && gs.flags.entropic_reversal_exiles {
+                    gs.move_to_exile(pidx, c);
+                } else {
+                    gs.move_to_graveyard(pidx, c);
+                }
             }
         },
     }
