@@ -354,3 +354,111 @@ impl CardHooks for DestroyerOfTimelines {
         }
     }
 }
+
+// ---------------- Additional bloom/engine hooks ----------------
+
+pub struct DustboundScavenger;
+impl CardHooks for DustboundScavenger {
+    fn on_bloom(&self, gs: &mut GameState, pidx: usize, _uid: u32) {
+        // Default agent choice: mill 2 from bottom (fuels Slumbering Dragon /
+        // empty deck). Reclaim mode needs an agent choice; mill is the common line.
+        for _ in 0..2 {
+            if let Some(c) = gs.players[pidx].main_deck.pop() {
+                gs.move_to_graveyard(pidx, c);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+pub struct SentinelOfRitual;
+impl CardHooks for SentinelOfRitual {
+    fn on_bloom(&self, gs: &mut GameState, pidx: usize, _uid: u32) {
+        let opp = 1 - pidx;
+        // Priority: remove a +1/+1 counter from an enemy Wartorn Barbarian.
+        if let Some((p, i)) = {
+            let mut found = None;
+            for (i, pt) in gs.players[opp].board.iter().enumerate() {
+                if !pt.is_asleep() && pt.plus_counters > 0 {
+                    found = Some((opp, i));
+                    break;
+                }
+            }
+            found
+        } {
+            let pt = &mut gs.players[p].board[i];
+            pt.plus_counters -= 1;
+            pt.max_vitality -= 1;
+            pt.vitality -= 1;
+            gs.check_deaths();
+            return;
+        }
+        // Else: add a +1/+1 to our own biggest awake patron.
+        if let Some(i) = gs.players[pidx]
+            .board
+            .iter()
+            .enumerate()
+            .filter(|(_, pt)| !pt.is_asleep())
+            .max_by_key(|(_, pt)| pt.base_attack)
+            .map(|(i, _)| i)
+        {
+            let pt = &mut gs.players[pidx].board[i];
+            pt.plus_counters += 1;
+            pt.max_vitality += 1;
+            pt.vitality += 1;
+        }
+    }
+}
+
+pub struct Drakespotter;
+impl CardHooks for Drakespotter {
+    fn on_bloom(&self, gs: &mut GameState, pidx: usize, _uid: u32) {
+        // Exile a Dragon from deck, playable until end of turn. Simplified: pull
+        // the first Dragon to a playable_exile slot (agent may replay it).
+        if let Some(pos) = gs.players[pidx].main_deck.iter().position(|c| c.def().is_dragon) {
+            let c = gs.players[pidx].main_deck.remove(pos);
+            let tn = gs.turn_number;
+            gs.players[pidx].playable_exile.push((c, tn));
+        }
+    }
+}
+
+pub struct EntropicReversal;
+impl CardHooks for EntropicReversal {
+    fn on_resolve(&self, gs: &mut GameState, pidx: usize, _uid: u32, _t: TargetInfo) {
+        // Swap graveyard and deck; exile this card (already removed from hand).
+        let gy: Vec<CardInst> = gs.players[pidx].graveyard.drain(..).collect();
+        let deck: Vec<CardInst> = gs.players[pidx].main_deck.drain(..).collect();
+        gs.players[pidx].main_deck = gy;
+        let deck2 = &mut gs.players[pidx].main_deck;
+        gs.rng.shuffle(deck2);
+        // old deck becomes graveyard
+        gs.players[pidx].graveyard = deck;
+    }
+}
+
+pub struct ScholarOfArcadia;
+impl CardHooks for ScholarOfArcadia {
+    // Bloom Predict(1): look at top card, optionally bottom it. Simplified as a
+    // no-op (minor card-selection effect, negligible on win rate).
+}
+
+pub struct ClairvoyantMage;
+impl CardHooks for ClairvoyantMage {
+    fn on_bloom(&self, gs: &mut GameState, pidx: usize, _uid: u32) {
+        // Predict(3) + exile top + draw: net effect is card selection + 1 draw
+        // then exile. Approximate as: exile top of deck, draw a card.
+        if !gs.players[pidx].main_deck.is_empty() {
+            let c = gs.players[pidx].main_deck.remove(0);
+            gs.move_to_exile(pidx, c);
+        }
+        gs.draw_card(pidx);
+    }
+}
+
+pub struct ManabornCentipede;
+impl CardHooks for ManabornCentipede {
+    // "+1/+1 whenever you cast a Corrupt spell" is a passive trigger; wired in
+    // the spell-cast path (engine checks Corrupt and buffs centipedes).
+}

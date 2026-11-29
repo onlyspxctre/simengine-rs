@@ -214,9 +214,20 @@ impl Policy for HeuristicPolicy {
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
         block_plan(gs, pidx, attackers)
     }
+
+    fn sand_monster(&self, _gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
+        // Counter high-impact or expensive spells.
+        let d = card_def(spell_id);
+        matches!(d.name, "Meteor Shower" | "Banish" | "Flame Spear" | "Ancient Prophecy"
+            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || d.total_cost() >= 3
+    }
+
+    fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {
+        matches!(name, "The Godrays" | "Shifting Entropy" | "Warped Reality" | "Lightning")
+    }
 }
 
-/// LinearAgent: score the *resulting state* of each action with a weight vector.
+/// LinearAgent: scores actions; fits the decoupled interface naturally.
 /// This is the model class that fits the decoupled interface naturally. Stage 2
 /// ships a feature-scoring stub; real weights are loaded in the LinearAgent stage.
 pub struct LinearPolicy {

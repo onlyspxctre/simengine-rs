@@ -165,7 +165,16 @@ impl GameState {
         if dmg <= 0 {
             return 0;
         }
-        // Death Ward handling is a Category-A choice; wired when the card is ported.
+        // Death Ward: if this would be lethal and the player has a Death Ward
+        // rune, reveal it to negate the damage (agents always reveal vs lethal).
+        if self.players[target].vitality - dmg <= 0 {
+            if let Some(pos) = self.players[target].runes.iter().position(|r| r.name() == "Death Ward") {
+                let r = self.players[target].runes.remove(pos);
+                let uid = self.new_uid();
+                self.move_to_graveyard(r.owner, CardInst { uid, id: r.id, owner: r.owner, wither_penalty: 0 });
+                return 0;
+            }
+        }
         self.players[target].vitality -= dmg;
         if self.players[target].vitality <= 0 && self.winner.is_none() {
             self.winner = Some(1 - target);
@@ -577,8 +586,22 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                         mode,
                     };
                     let _ = alt_mode;
+                    // Opponent interrupt: Sand Monster can negate a spell on cast.
+                    let opp = 1 - pidx;
+                    let negated = check_sand_monster(gs, pidx, opp, c.id, c.uid, a0, a1);
+                    if negated {
+                        // Sand Monster returned the spell to top of caster's deck;
+                        // it does NOT go to graveyard. Handled inside the check.
+                        return;
+                    }
                     match d.spell_subtype {
                         SpellSubtype::Node => {
+                            // Dispell interrupt on a Node.
+                            if check_dispell(gs, pidx, opp, c.id, a0, a1) {
+                                gs.move_to_graveyard(pidx, c);
+                                gs.check_deaths();
+                                return;
+                            }
                             gs.players[pidx].nodes.push(Permanent {
                                 uid: c.uid,
                                 id: c.id,
@@ -587,6 +610,11 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                             });
                         }
                         SpellSubtype::Arena => {
+                            if check_dispell(gs, pidx, opp, c.id, a0, a1) {
+                                gs.move_to_graveyard(pidx, c);
+                                gs.check_deaths();
+                                return;
+                            }
                             if let Some(old) = gs.arena.take() {
                                 let uid = gs.new_uid();
                                 gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
@@ -895,4 +923,81 @@ fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32) {
         let id = gs.find_patron(uid).map(|(p, i)| gs.players[p].board[i].id).unwrap();
         card_hooks(id).on_enrage(gs, pidx, uid, dmg);
     }
+}
+
+/// Sand Monster interrupt: if the opponent (opp) holds Sand Monster, can pay
+/// its cost, and its policy opts in, negate the caster's spell: move the spell
+/// to the top of the caster's deck and summon a 2/1 for the opponent. Returns
+/// true if the spell was negated.
+fn check_sand_monster<A: Policy, B: Policy>(
+    gs: &mut GameState,
+    caster: usize,
+    opp: usize,
+    spell_id: CardId,
+    spell_uid: u32,
+    a0: &A,
+    a1: &B,
+) -> bool {
+    // Sand Monster cannot negate a token spell (Prismatic Crystal).
+    if card_def(spell_id).is_token {
+        return false;
+    }
+    let sm_id = match crate::registry::id_by_name("Sand Monster") {
+        Some(x) => x,
+        None => return false,
+    };
+    let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == sm_id) {
+        Some(p) => p,
+        None => return false,
+    };
+    // Cost to cast Sand Monster as interrupt: its printed cost (2Y).
+    let (col, gray) = gs.card_cost(opp, sm_id);
+    if !gs.can_pay(opp, col, gray) {
+        return false;
+    }
+    let want = if opp == 0 { a0.sand_monster(gs, opp, spell_id) } else { a1.sand_monster(gs, opp, spell_id) };
+    if !want {
+        return false;
+    }
+    gs.pay_cost(opp, col, gray);
+    let sm = gs.players[opp].hand.remove(hand_pos);
+    // Sand Monster resolves: summon 2/1 for opp.
+    gs.summon_patron(opp, sm.id);
+    // Negated spell returns to top of the caster's deck.
+    gs.players[caster].main_deck.insert(0, CardInst { uid: spell_uid, id: spell_id, owner: caster, wither_penalty: 0 });
+    true
+}
+
+/// Dispell interrupt: if the opponent holds Dispell, can pay (3B), and opts in,
+/// negate a Node/Rune/Arena being played. Returns true if negated (caller sends
+/// the permanent card to the graveyard).
+fn check_dispell<A: Policy, B: Policy>(
+    gs: &mut GameState,
+    _caster: usize,
+    opp: usize,
+    perm_id: CardId,
+    a0: &A,
+    a1: &B,
+) -> bool {
+    let disp_id = match crate::registry::id_by_name("Dispell") {
+        Some(x) => x,
+        None => return false,
+    };
+    let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == disp_id) {
+        Some(p) => p,
+        None => return false,
+    };
+    let (col, gray) = gs.card_cost(opp, disp_id);
+    if !gs.can_pay(opp, col, gray) {
+        return false;
+    }
+    let name = card_def(perm_id).name;
+    let want = if opp == 0 { a0.cast_dispell(gs, opp, name) } else { a1.cast_dispell(gs, opp, name) };
+    if !want {
+        return false;
+    }
+    gs.pay_cost(opp, col, gray);
+    let d = gs.players[opp].hand.remove(hand_pos);
+    gs.move_to_graveyard(opp, d);
+    true
 }

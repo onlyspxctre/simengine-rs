@@ -102,6 +102,18 @@ pub trait Policy {
     ) -> Vec<Option<u32>> {
         Vec::new()
     }
+
+    /// Interrupt: opponent just cast `spell_id`. Should we Sand Monster it
+    /// (negate -> top of their deck, summon a 2/1)? Only asked if we hold one
+    /// and can pay. Default: no.
+    fn sand_monster(&self, _gs: &crate::state::GameState, _pidx: usize, _spell_id: crate::types::CardId) -> bool {
+        false
+    }
+
+    /// Interrupt: opponent played a Node/Rune/Arena named `name`. Dispell it?
+    fn cast_dispell(&self, _gs: &crate::state::GameState, _pidx: usize, _name: &str) -> bool {
+        false
+    }
 }
 
 /// Lightweight attacker descriptor passed to the defender's block decision.

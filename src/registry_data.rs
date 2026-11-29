@@ -34,6 +34,13 @@ static BANISH: Banish = Banish;
 static PROPHECY: AncientProphecy = AncientProphecy;
 static PRISMATIC: PrismaticCrystal = PrismaticCrystal;
 static DESTROYER: DestroyerOfTimelines = DestroyerOfTimelines;
+static SCAVENGER: DustboundScavenger = DustboundScavenger;
+static SENTINEL: SentinelOfRitual = SentinelOfRitual;
+static DRAKESPOTTER: Drakespotter = Drakespotter;
+static ENTROPIC: EntropicReversal = EntropicReversal;
+static SCHOLAR: ScholarOfArcadia = ScholarOfArcadia;
+static CLAIRVOYANT: ClairvoyantMage = ClairvoyantMage;
+static CENTIPEDE: ManabornCentipede = ManabornCentipede;
 
 /// Compact constructor with sensible defaults; override via the struct-update
 /// syntax at each call site for the few non-default fields.
@@ -167,10 +174,10 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { card_type: "Celestial", ..base(59, "Galactic Collapse", Arcadia, Spell, 10, 0, Slow) }, hooks: &VANILLA },
 
     // --- Arcadia patrons ---
-    CardEntry { def: CardDef { attack: 1, vitality: 1, ..base(60, "Scholar of Arcadia", Arcadia, Patron, 1, 0, Slow) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 1, vitality: 2, ..base(61, "Manaborn Centipede", Arcadia, Patron, 1, 0, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 1, vitality: 1, ..base(60, "Scholar of Arcadia", Arcadia, Patron, 1, 0, Slow) }, hooks: &SCHOLAR },
+    CardEntry { def: CardDef { attack: 1, vitality: 2, ..base(61, "Manaborn Centipede", Arcadia, Patron, 1, 0, Slow) }, hooks: &CENTIPEDE },
     CardEntry { def: CardDef { attack: 2, vitality: 2, card_type: "Golem", ..base(62, "Beta Defender", Arcadia, Patron, 2, 0, Instant) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 1, vitality: 3, ..base(63, "Clairvoyant Mage", Arcadia, Patron, 1, 1, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 1, vitality: 3, ..base(63, "Clairvoyant Mage", Arcadia, Patron, 1, 1, Slow) }, hooks: &CLAIRVOYANT },
     CardEntry { def: CardDef { attack: 3, vitality: 3, keywords: Keywords(SG), ..base(64, "Null Golem", Arcadia, Patron, 2, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 8, vitality: 8, ..base(65, "Alpha Defender", Arcadia, Patron, 6, 0, Instant) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 0, vitality: 8, card_type: "Golem", ..base(66, "Omega Defender", Arcadia, Patron, 4, 4, Instant) }, hooks: &VANILLA },
