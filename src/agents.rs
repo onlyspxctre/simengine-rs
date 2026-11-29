@@ -13,7 +13,7 @@ use crate::state::GameState;
 use crate::types::*;
 
 /// Shared blocking logic: prevent lethal first, then make profitable trades.
-fn block_plan(gs: &GameState, def: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+pub fn heuristic_block_plan(gs: &GameState, def: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
     let h = gs.hardened_amount();
     let mut avail: Vec<u32> = gs.players[def]
         .board
@@ -268,7 +268,7 @@ impl Policy for HeuristicPolicy {
     }
 
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
-        block_plan(gs, pidx, attackers)
+        heuristic_block_plan(gs, pidx, attackers)
     }
 
     fn sand_monster(&self, _gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
@@ -324,33 +324,6 @@ impl Policy for HeuristicPolicy {
             }
         }
         None
-    }
-}
-
-/// LinearAgent: scores actions; fits the decoupled interface naturally.
-/// This is the model class that fits the decoupled interface naturally. Stage 2
-/// ships a feature-scoring stub; real weights are loaded in the LinearAgent stage.
-pub struct LinearPolicy {
-    pub weights: Vec<f32>,
-}
-
-impl Policy for LinearPolicy {
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        // For stage 2 we reuse the heuristic ordering; full one-step state
-        // evaluation with clone+score is wired in the LinearAgent stage.
-        let mut best = 0usize;
-        let mut best_v = 0.01f32;
-        for (i, a) in actions.iter().enumerate() {
-            let v = action_value(gs, pidx, a) + self.weights.first().copied().unwrap_or(0.0) * 0.0;
-            if v > best_v {
-                best_v = v;
-                best = i;
-            }
-        }
-        best
-    }
-    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
-        block_plan(gs, pidx, attackers)
     }
 }
 

@@ -1450,3 +1450,19 @@ fn should_send_attacker(
     });
     !free_eater
 }
+
+/// A do-nothing policy for one-step evaluation clones (LinearAgent lookahead).
+/// Blocks sensibly (so combat resolves realistically) but never responds/interrupts.
+struct NullPolicy;
+impl Policy for NullPolicy {
+    fn choose_action(&self, _gs: &GameState, _p: usize, _a: &[Action]) -> usize { 0 }
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> {
+        crate::agents::heuristic_block_plan(gs, pidx, attackers)
+    }
+}
+
+/// Apply one action on a clone for evaluation (no live agents needed).
+pub fn apply_action_eval(gs: &mut GameState, pidx: usize, act: Action) {
+    let np = NullPolicy;
+    apply_action(gs, pidx, act, &np, &np);
+}

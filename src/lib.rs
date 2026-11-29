@@ -8,8 +8,10 @@ pub mod state;
 pub mod action;
 pub mod engine;
 pub mod agents;
+pub mod linear_agent;
 
-use crate::agents::{HeuristicPolicy, LinearPolicy};
+use crate::agents::HeuristicPolicy;
+use crate::linear_agent::LinearPolicy;
 use crate::engine::{new_game, play_game};
 use crate::state::Flags;
 use rayon::prelude::*;
@@ -96,7 +98,7 @@ fn run_one(
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
     // agent codes: 0 heuristic, 1 linear
     let h = HeuristicPolicy;
-    let lin = LinearPolicy { weights: vec![] };
+    let lin = LinearPolicy;
     match (agent0, agent1) {
         (1, 1) => play_game(&mut gs, &lin, &lin),
         (1, _) => play_game(&mut gs, &lin, &h),

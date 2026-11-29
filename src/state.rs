@@ -289,6 +289,7 @@ impl Rng {
     }
 }
 
+#[derive(Clone)]
 pub struct GameState {
     pub players: [Player; 2],
     pub flags: Flags,
