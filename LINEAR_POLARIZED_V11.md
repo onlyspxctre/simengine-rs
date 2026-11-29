@@ -1,5 +1,7 @@
 # Polarized v11 Rust Linear matchups, after the conformance pass
 
+Production follow-up: the [terminal guard rerun](TERMINAL_GUARD_V11.md) measures the shipped agent fix. The traces and interventions below are from before that fix.
+
 The engine is the post-conformance working tree based on `2e1d54e` (see [SPEC_COMPLIANCE.md](SPEC_COMPLIANCE.md)). Both sides play the optimized lists from [`results/coopt-v11-60s.json`](results/coopt-v11-60s.json) with unchanged Rust Linear weights. This audit is about the Rust model, not a tabletop balance verdict.
 
 ## What the traces show
