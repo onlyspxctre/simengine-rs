@@ -128,7 +128,7 @@ pub static REGISTRY: &[CardEntry] = &[
 
     // --- Legion patrons ---
     CardEntry { def: CardDef { attack: 2, vitality: 2, keywords: Keywords(CB), ..base(21, "Crimson Cavalier", Legion, Patron, 1, 0, Slow) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 2, vitality: 2, ..base(22, "Drakespotter", Legion, Patron, 1, 1, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 2, vitality: 2, ..base(22, "Drakespotter", Legion, Patron, 1, 1, Slow) }, hooks: &DRAKESPOTTER },
     CardEntry { def: CardDef { attack: 1, vitality: 3, keywords: Keywords(ENR), ..base(23, "Scarlet Vanguard", Legion, Patron, 2, 0, Slow) }, hooks: &VANGUARD },
     CardEntry { def: CardDef { attack: 4, vitality: 2, keywords: Keywords(CLV | CB), ..base(24, "Heedless Legionnaire", Legion, Patron, 2, 0, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 0, vitality: 8, keywords: Keywords(ENR), is_dragon: true, ..base(25, "Chained Dragon", Legion, Patron, 1, 3, Slow) }, hooks: &CHAINED },
@@ -144,17 +144,17 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { spell_subtype: SpellSubtype::Node, node_duration: 2, ..base(33, "The Godrays", Ankhena, Spell, 3, 0, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { is_slumber_card: true, ..base(34, "Eclipse the Sun", Ankhena, Spell, 5, 0, Slow) }, hooks: &ECLIPSE },
     CardEntry { def: CardDef { is_slumber_card: true, ..base(35, "Eternal Slumber", Ankhena, Spell, 5, 1, Slow) }, hooks: &ETERNAL },
-    CardEntry { def: base(36, "Entropic Reversal", Ankhena, Spell, 6, 0, Slow), hooks: &VANILLA },
+    CardEntry { def: base(36, "Entropic Reversal", Ankhena, Spell, 6, 0, Slow), hooks: &ENTROPIC },
 
     // --- Ankhena weapon ---
     CardEntry { def: CardDef { attack: 2, durability: 3, keywords: Keywords(FS | VIN), is_slumber_card: true, ..base(37, "Sand Spear", Ankhena, Weapon, 4, 0, Slow) }, hooks: &VANILLA },
 
     // --- Ankhena patrons ---
     CardEntry { def: CardDef { attack: 1, vitality: 4, keywords: Keywords(FBL), card_type: "Undead", ..base(38, "Embalmed Corpse", Ankhena, Patron, 1, 0, Slow) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 1, vitality: 1, is_slumber_card: true, ..base(39, "Dustbound Scavenger", Ankhena, Patron, 1, 0, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 1, vitality: 1, is_slumber_card: true, ..base(39, "Dustbound Scavenger", Ankhena, Patron, 1, 0, Slow) }, hooks: &SCAVENGER },
     CardEntry { def: CardDef { attack: 0, vitality: 4, is_slumber_card: true, ..base(40, "Fruit of Eternality", Ankhena, Patron, 2, 0, Slow) }, hooks: &FRUIT },
     CardEntry { def: CardDef { attack: 2, vitality: 1, ..base(41, "Sand Monster", Ankhena, Patron, 2, 0, Instant) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 3, vitality: 3, ..base(42, "Sentinel of Ritual", Ankhena, Patron, 3, 0, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 3, vitality: 3, ..base(42, "Sentinel of Ritual", Ankhena, Patron, 3, 0, Slow) }, hooks: &SENTINEL },
     CardEntry { def: CardDef { attack: 4, vitality: 4, is_slumber_card: true, ..base(43, "Displaced Warrior", Ankhena, Patron, 1, 3, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 4, vitality: 4, keywords: Keywords(FBL), ..base(44, "Timeline Remnant", Ankhena, Patron, 5, 0, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 6, vitality: 6, keywords: Keywords(SG), immune_exile_obliterate: true, ..base(45, "Timeless Champion", Ankhena, Patron, 4, 2, Slow) }, hooks: &VANILLA },
