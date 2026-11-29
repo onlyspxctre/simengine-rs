@@ -256,8 +256,16 @@ impl GameState {
     }
 
     pub fn grant_slumber(&mut self, pidx: usize, uid: u32, counters: i32) {
+        let mut fruit_heal = false;
         if let Some(pt) = self.players[pidx].board.iter_mut().find(|p| p.uid == uid) {
+            let was_awake = pt.slumber_counters == 0;
             pt.slumber_counters += counters;
+            if was_awake && pt.name() == "Fruit of Eternality" {
+                fruit_heal = true;
+            }
+        }
+        if fruit_heal {
+            self.heal_hero(pidx, 3);
         }
     }
 }
@@ -472,14 +480,50 @@ fn end_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a1: 
 pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     let mut out = vec![Action::Pass];
     let p = &gs.players[pidx];
-    // Playable hand cards we can afford (simplified: Slow/any on own empty-stack turn).
+    let opp = 1 - pidx;
     for (i, c) in p.hand.iter().enumerate() {
         let (col, gray) = gs.card_cost(pidx, c.id);
-        if gs.can_pay(pidx, col, gray) {
+        if !gs.can_pay(pidx, col, gray) {
+            continue;
+        }
+        let d = card_def(c.id);
+        // Targeted removal/damage spells: emit one action per legal enemy target.
+        let needs_enemy_target = matches!(
+            d.name,
+            "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage"
+        );
+        let needs_friendly_target = matches!(d.name, "Scorn");
+        if needs_enemy_target {
+            let mut any = false;
+            for et in gs.players[opp].board.iter() {
+                if et.can_be_targeted_by_spell(false) {
+                    if d.name == "Decapitate" && !et.is_damaged() {
+                        continue;
+                    }
+                    if d.name == "Time Passage" {
+                        // damage a patron: mode=1, kind=1
+                        out.push(Action::PlayCard { hand_idx: i, target_uid: et.uid, target_pidx: opp as i32, target_kind: 1, mode: 1, alt_mode: 0 });
+                    } else {
+                        out.push(Action::play_target(i, et.uid));
+                    }
+                    any = true;
+                }
+            }
+            if d.name == "Time Passage" {
+                // heal fallback: mode=0
+                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 0 });
+            }
+            let _ = any;
+        } else if needs_friendly_target {
+            for ft in gs.players[pidx].board.iter() {
+                if ft.can_be_targeted_by_spell(false) {
+                    out.push(Action::play_target(i, ft.uid));
+                }
+            }
+        } else {
             out.push(Action::play(i));
         }
     }
-    // Attack: if any ready attacker or armed hero, offer a single "attack with all".
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
     let can_hero = p.weapon.is_some() && p.hero_attacks_this_turn == 0;
     if any_attacker || can_hero {
@@ -533,8 +577,30 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                         mode,
                     };
                     let _ = alt_mode;
-                    card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
-                    gs.move_to_graveyard(pidx, c);
+                    match d.spell_subtype {
+                        SpellSubtype::Node => {
+                            gs.players[pidx].nodes.push(Permanent {
+                                uid: c.uid,
+                                id: c.id,
+                                owner: pidx,
+                                duration: if d.node_duration > 0 { d.node_duration } else { -1 },
+                            });
+                        }
+                        SpellSubtype::Arena => {
+                            if let Some(old) = gs.arena.take() {
+                                let uid = gs.new_uid();
+                                gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
+                            }
+                            gs.arena = Some(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
+                        }
+                        SpellSubtype::Rune => {
+                            gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
+                        }
+                        SpellSubtype::None => {
+                            card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
+                            gs.move_to_graveyard(pidx, c);
+                        }
+                    }
                     gs.check_deaths();
                 }
             }
@@ -569,13 +635,37 @@ fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, _a0: &A
         .map(|(i, _)| i)
         .collect();
     for i in ready {
-        let pt = &mut gs.players[atk].board[i];
-        pt.tapped = true;
-        pt.attacked_this_turn += 1;
-        let atkv = pt.base_attack + pt.plus_counters;
-        let kw = pt.def().keywords.0 | pt.temp_keywords;
-        let uid = pt.uid;
-        attackers.push((false, uid, atkv.max(0), kw));
+        let (uid, name, atkv, kw) = {
+            let pt = &mut gs.players[atk].board[i];
+            pt.tapped = true;
+            pt.attacked_this_turn += 1;
+            (pt.uid, pt.name(), (pt.base_attack + pt.plus_counters).max(0), pt.def().keywords.0 | pt.temp_keywords)
+        };
+        // Scarlet Outrider on-attack: draw, optionally pay life for First Strike (+Cleaving by flag).
+        if name == "Scarlet Outrider" {
+            let drawn = gs.draw_card(atk);
+            if drawn.is_some() && gs.winner.is_none() {
+                let cost = if gs.flags.outrider_cost_is_drawn {
+                    // cost of the drawn card: look it up as the last hand card
+                    gs.players[atk].hand.last().map(|c| card_def(c.id).total_cost()).unwrap_or(4)
+                } else { 4 };
+                let pay = if atk == 0 { _a0.outrider_pay(gs, atk, cost) } else { _a1.outrider_pay(gs, atk, cost) };
+                if pay {
+                    let dealt = gs.apply_hero_damage(atk, cost);
+                    if gs.winner.is_none() && (dealt > 0 || cost == 0 || gs.hardened_amount() > 0) {
+                        if let Some((_p, bi)) = gs.find_patron(uid) {
+                            gs.players[atk].board[bi].temp_keywords |= Keywords::FIRST_STRIKE;
+                            if gs.flags.outrider_bonus_cleaving {
+                                gs.players[atk].board[bi].temp_keywords |= Keywords::CLEAVING;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Re-read keywords in case Outrider added some.
+        let kw2 = gs.find_patron(uid).map(|(p, bi)| gs.players[p].board[bi].def().keywords.0 | gs.players[p].board[bi].temp_keywords).unwrap_or(kw);
+        attackers.push((false, uid, atkv, kw2));
     }
     if gs.players[atk].weapon.is_some() && gs.players[atk].hero_attacks_this_turn == 0 {
         let w = gs.players[atk].weapon.as_ref().unwrap();

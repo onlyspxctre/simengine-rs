@@ -19,12 +19,54 @@ fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
     match act {
         Action::Pass => 0.0,
         Action::Attack { .. } => attack_value(gs, pidx),
-        Action::PlayCard { hand_idx, .. } => {
+        Action::PlayCard { hand_idx, target_uid, .. } => {
             let c = &gs.players[pidx].hand[*hand_idx];
-            play_value(gs, pidx, c.id)
+            let base = play_value(gs, pidx, c.id);
+            if *target_uid != 0 {
+                base + target_bonus(gs, pidx, c.id, *target_uid)
+            } else {
+                base
+            }
         }
         Action::ActivateAbility { .. } => 0.5,
     }
+}
+
+/// Threat score of a patron (mirrors the Python _threat_score shape).
+fn threat(gs: &GameState, pidx: usize, i: usize) -> f32 {
+    let pt = &gs.players[pidx].board[i];
+    if pt.is_asleep() {
+        return pt.base_attack as f32 * 0.5;
+    }
+    let mut s = pt.current_attack(gs) as f32 * 2.2 + pt.vitality as f32 * 0.9;
+    if pt.has_keyword(Keywords::CLEAVING) { s += 3.0; }
+    if pt.has_keyword(Keywords::FIRST_STRIKE) { s += 2.0; }
+    if pt.has_keyword(Keywords::VINDICATOR) { s += 2.0; }
+    s
+}
+
+fn target_bonus(gs: &GameState, pidx: usize, id: CardId, target_uid: u32) -> f32 {
+    let d = card_def(id);
+    if let Some((tp, i)) = gs.find_patron(target_uid) {
+        if tp == pidx {
+            // friendly target (Scorn): value drawing + enrage synergy modestly
+            return 2.0;
+        }
+        // removal: value = threat removed, scaled; bonus if it kills.
+        let th = threat(gs, tp, i);
+        let h = gs.hardened_amount();
+        let dmg = match d.name {
+            "Flame Spear" => (6 - h).max(0),
+            "Mana Slice" => (2 - h).max(0),
+            "Ancient Prophecy" => (6 - h).max(0),
+            "Time Passage" => (gs.flags.time_passage_dmg - h).max(0),
+            "Banish" | "Decapitate" => 999,
+            _ => 0,
+        };
+        let kills = dmg >= gs.players[tp].board[i].vitality;
+        return if kills { th + 4.0 } else { th * 0.3 };
+    }
+    0.0
 }
 
 fn play_value(gs: &GameState, pidx: usize, id: CardId) -> f32 {

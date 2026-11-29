@@ -3,6 +3,7 @@ use pyo3::prelude::*;
 pub mod types;
 pub mod registry;
 pub mod registry_data;
+pub mod card_hooks_impls;
 pub mod state;
 pub mod action;
 pub mod engine;
