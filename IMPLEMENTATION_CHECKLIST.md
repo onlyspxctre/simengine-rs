@@ -1,4 +1,6 @@
-# Rust Engine Implementation Checklist (to reach feature-complete, pre-parity)
+# Rust Engine Implementation Checklist (historical)
+
+For the current test coverage and known deviations, see [SPEC_COMPLIANCE.md](SPEC_COMPLIANCE.md). The implementation notes below are historical, not a conformance verdict.
 
 Source of truth: card_game.tex. Reference: card-game-simengine (Python).
 Parity (win-rate matrix) evaluation is DEFERRED until every item below is done,

@@ -233,13 +233,24 @@ impl GameState {
     }
 
     pub fn destroy_patron(&mut self, pidx: usize, board_i: usize) {
-        if board_i >= self.players[pidx].board.len() {
-            return;
-        }
+        self.remove_patron(pidx, board_i, false);
+    }
+
+    pub(crate) fn obliterate_patron(&mut self, pidx: usize, board_i: usize) {
+        self.remove_patron(pidx, board_i, true);
+    }
+
+    fn remove_patron(&mut self, pidx: usize, board_i: usize, obliterate: bool) {
+        let Some(pt) = self.players[pidx].board.get(board_i) else { return };
+        if obliterate && pt.def().immune_exile_obliterate { return; }
         let pt = self.players[pidx].board.remove(board_i);
         let c = CardInst { uid: pt.uid, id: pt.id, owner: pt.owner, wither_penalty: 0 };
-        if !card_def(pt.id).is_token {
-            self.move_to_graveyard(pt.owner, c);
+        if !pt.def().is_token {
+            if pt.name() == "Omega Defender" && !obliterate {
+                self.move_to_exile(pt.owner, c);
+            } else {
+                self.move_to_graveyard(pt.owner, c);
+            }
         }
     }
 
@@ -625,7 +636,7 @@ fn exile_cast_actions(gs: &GameState, pidx: usize, hand_idx: usize, out: &mut Ve
 
 /// Pay a board exile cost. A patron's controller can pay with it, but the
 /// exiled card goes to its owner. A token leaves play without becoming a card.
-fn exile_from_board(gs: &mut GameState, pidx: usize, uid: u32) -> bool {
+pub(crate) fn exile_from_board(gs: &mut GameState, pidx: usize, uid: u32) -> bool {
     let p = &mut gs.players[pidx];
     let (id, owner, wither_penalty) = if let Some(i) = p.board.iter().position(|pt| pt.uid == uid) {
         if p.board[i].def().immune_exile_obliterate {
@@ -657,11 +668,10 @@ fn exile_from_board(gs: &mut GameState, pidx: usize, uid: u32) -> bool {
 /// Validate and pay at cast time, in both the main and response paths. A
 /// failed cast leaves mana and zones unchanged; a countered cast keeps its costs paid.
 fn pay_card_cast(
-    gs: &mut GameState, pidx: usize, mut hand_idx: usize, exile: Option<ExileCost>, gray_bonus: i32,
+    gs: &mut GameState, pidx: usize, mut hand_idx: usize, exile: Option<ExileCost>, alt_mode: u8,
 ) -> Option<CardInst> {
     let c = gs.players[pidx].hand.get(hand_idx)?;
-    let (col, gray) = gs.card_cost(pidx, c.id);
-    let gray = gray + gray_bonus;
+    let (col, gray) = hand_cast_cost(gs, pidx, c.id, alt_mode)?;
     if !gs.can_pay(pidx, col, gray) {
         return None;
     }
@@ -688,77 +698,136 @@ fn pay_card_cast(
     Some(gs.players[pidx].hand.remove(hand_idx))
 }
 
+fn main_window(gs: &GameState, pidx: usize) -> bool {
+    !gs.in_attack_step && gs.stack.is_empty() && gs.active_player == pidx
+}
+
+/// Timing for a proposed cast, including card-specific overrides. Only spells
+/// are affected by Shifting Entropy; Timeline Remnant covers all plays.
+fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
+    let d = card_def(id);
+    if gs.winner.is_some() || matches!(d.name, "Sand Monster" | "Dispell" | "Counterspell") {
+        return None; // dedicated interrupt paths, not ordinary casts
+    }
+    let base = gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| {
+        if d.name == "Flash of Knowledge" && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
+            2
+        } else {
+            speed_code(d.speed)
+        }
+    });
+    let speed = if d.kind == Kind::Spell {
+        gs.effective_speed(pidx, base)
+    } else if gs.has_timeline_remnant(1 - pidx) {
+        0
+    } else {
+        base
+    };
+    if d.name == "Alpha Defender" && (!gs.in_attack_step || speed != 2) {
+        return None;
+    }
+    let legal = match speed {
+        0 => main_window(gs, pidx),
+        1 => pidx == gs.active_player || !gs.stack.is_empty(),
+        2 => pidx == gs.active_player || gs.in_attack_step || !gs.stack.is_empty(),
+        _ => false,
+    };
+    legal.then_some(speed)
+}
+
+fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: u8) -> Option<(i32, i32)> {
+    let cost = gs.card_cost(pidx, id);
+    match (card_def(id).name, alt_mode) {
+        ("Displaced Warrior", 1) => Some((1, 0)),
+        ("Greedy Goblin", 2) => Some((cost.0, cost.1 + 1)),
+        ("Flash of Knowledge", 0) if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() => Some((1, 0)),
+        ("Flash of Knowledge", 0) if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player => Some((2, 0)),
+        (_, 0) => Some(cost),
+        _ => None,
+    }
+}
+
+fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> bool {
+    if name == "Time Passage" {
+        if (gs.players[caster].main_deck.len() as i32) < gs.flags.time_passage_min_deck {
+            return false;
+        }
+        if t.mode == 0 { return t.kind == 0; }
+        if t.mode != 1 { return false; }
+        if t.kind == 2 { return matches!(t.pidx, 0 | 1); }
+    }
+    if name == "Banish" && t.kind != 1 {
+        let Some(p) = usize::try_from(t.pidx).ok().and_then(|i| gs.players.get(i)) else { return false };
+        return match t.kind {
+            3 => p.weapon.as_ref().is_some_and(|w| w.uid == t.uid),
+            4 => p.nodes.iter().any(|n| n.uid == t.uid),
+            5 => gs.arena.as_ref().is_some_and(|a| a.uid == t.uid && a.owner == p.idx),
+            6 => p.runes.iter().any(|r| r.uid == t.uid),
+            _ => false,
+        };
+    }
+    if !matches!(name, "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage") {
+        return true;
+    }
+    let Some((p, i)) = gs.find_patron(t.uid).filter(|_| t.kind == 1) else { return false };
+    let pt = &gs.players[p].board[i];
+    pt.can_be_targeted_by_spell(false) && match name {
+        "Scorn" => p == caster,
+        "Decapitate" => pt.is_damaged() && !pt.def().immune_exile_obliterate,
+        "Banish" => !pt.def().immune_exile_obliterate,
+        _ => true,
+    }
+}
+
+fn card_actions(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
+    let p = &gs.players[pidx];
+    for (i, c) in p.hand.iter().enumerate() {
+        if legal_cast_speed(gs, pidx, c.id).is_none() { continue; }
+        let name = c.name();
+        let alt = match name { "Displaced Warrior" => 1, "Greedy Goblin" => 2, _ => 0 };
+        if alt != 0 && hand_cast_cost(gs, pidx, c.id, alt).is_some_and(|(col, gray)| gs.can_pay(pidx, col, gray)) {
+            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: alt, exile: None });
+        }
+        let (col, gray) = hand_cast_cost(gs, pidx, c.id, 0).unwrap();
+        if !gs.can_pay(pidx, col, gray) { continue; }
+        match name {
+            "Alpha Defender" | "Repress" => exile_cast_actions(gs, pidx, i, out),
+            "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage" => {
+                let mode = u8::from(name == "Time Passage");
+                // Opposing targets first for stable tie-breaking in existing agents.
+                for side in [1 - pidx, pidx] {
+                    let target = &gs.players[side];
+                    for pt in &target.board {
+                        let ti = TargetInfo { uid: pt.uid, pidx: side as i32, kind: 1, mode };
+                        if valid_target(gs, pidx, name, ti) {
+                            out.push(if mode == 1 { Action::play_at(i, pt.uid, side as i32, 1, 1) } else { Action::play_target(i, pt.uid) });
+                        }
+                    }
+                    if name == "Time Passage" && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck {
+                        out.push(Action::play_at(i, 0, side as i32, 2, 1));
+                    } else if name == "Banish" {
+                        for (uid, kind) in target.weapon.iter().map(|w| (w.uid, 3))
+                            .chain(target.nodes.iter().map(|n| (n.uid, 4)))
+                            .chain(gs.arena.iter().filter(|a| a.owner == side).map(|a| (a.uid, 5)))
+                            .chain(target.runes.iter().map(|r| (r.uid, 6))) {
+                            out.push(Action::play_at(i, uid, side as i32, kind, 0));
+                        }
+                    }
+                }
+                if name == "Time Passage" && valid_target(gs, pidx, name, TargetInfo::default()) { out.push(Action::play(i)); }
+            }
+            _ => out.push(Action::play(i)),
+        }
+    }
+}
+
 /// Enumerate legal main-phase actions (Pass is always index 0).
 pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     let mut out = vec![Action::Pass];
+    if gs.winner.is_some() || !main_window(gs, pidx) { return out; }
+    card_actions(gs, pidx, &mut out);
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
-    for (i, c) in p.hand.iter().enumerate() {
-        let d = card_def(c.id);
-        if d.name == "Alpha Defender" {
-            continue; // Attack-step only; see combat_window.
-        }
-        // Displaced Warrior: alt-cast for 1Y + Slumber(3) is always offered when
-        // affordable, in addition to the normal 4-cost summon.
-        if d.name == "Displaced Warrior" {
-            if gs.can_pay(pidx, 1, 0) {
-                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 1, exile: None });
-            }
-            let (col, gray) = gs.card_cost(pidx, c.id);
-            if gs.can_pay(pidx, col, gray) {
-                out.push(Action::play(i));
-            }
-            continue;
-        }
-        let (col, gray) = gs.card_cost(pidx, c.id);
-        if !gs.can_pay(pidx, col, gray) {
-            continue;
-        }
-        if d.name == "Repress" {
-            exile_cast_actions(gs, pidx, i, &mut out);
-            continue;
-        }
-        // Greedy Goblin Greed(1): pay +1 gray to also draw a card.
-        if d.name == "Greedy Goblin" && gs.can_pay(pidx, col, gray + 1) {
-            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 2, exile: None });
-        }
-        // Targeted removal/damage spells: emit one action per legal enemy target.
-        let needs_enemy_target = matches!(
-            d.name,
-            "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage"
-        );
-        let needs_friendly_target = matches!(d.name, "Scorn");
-        if needs_enemy_target {
-            let mut any = false;
-            for et in gs.players[opp].board.iter() {
-                if et.can_be_targeted_by_spell(false) {
-                    if d.name == "Decapitate" && !et.is_damaged() {
-                        continue;
-                    }
-                    if d.name == "Time Passage" {
-                        // damage a patron: mode=1, kind=1
-                        out.push(Action::PlayCard { hand_idx: i, target_uid: et.uid, target_pidx: opp as i32, target_kind: 1, mode: 1, alt_mode: 0, exile: None });
-                    } else {
-                        out.push(Action::play_target(i, et.uid));
-                    }
-                    any = true;
-                }
-            }
-            if d.name == "Time Passage" {
-                // heal fallback: mode=0
-                out.push(Action::play(i));
-            }
-            let _ = any;
-        } else if needs_friendly_target {
-            for ft in gs.players[pidx].board.iter() {
-                if ft.can_be_targeted_by_spell(false) {
-                    out.push(Action::play_target(i, ft.uid));
-                }
-            }
-        } else {
-            out.push(Action::play(i));
-        }
-    }
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
     let can_hero = p.weapon.as_ref().map(|w| w.name() == "Kingslayer" || p.hero_attacks_this_turn == 0).unwrap_or(false);
     if any_attacker || can_hero {
@@ -799,73 +868,8 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
 pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) {
     match act {
         Action::Pass => {}
-        Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } => {
-            let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return };
-            let d = c.def();
-            // Displaced Warrior alt-cast: 1Y, summon asleep with Slumber(3).
-            if d.name == "Displaced Warrior" && alt_mode == 1 {
-                if exile.is_some() || !gs.can_pay(pidx, 1, 0) {
-                    return;
-                }
-                gs.pay_cost(pidx, 1, 0);
-                let card = gs.players[pidx].hand.remove(hand_idx);
-                let uid = gs.summon_patron(pidx, card.id);
-                gs.grant_slumber(pidx, uid, 3);
-                return;
-            }
-            if d.name == "Alpha Defender" && !can_play_alpha(gs, pidx, c.id) {
-                return;
-            }
-            // Greedy Goblin Greed: pay +1 gray and draw a card.
-            let greed = d.name == "Greedy Goblin" && alt_mode == 2;
-            let Some(card) = pay_card_cast(gs, pidx, hand_idx, exile, i32::from(greed)) else { return };
-            // Corrupt-cast trigger (Manaborn Centipede) fires on cast, before resolve.
-            if d.kind == Kind::Spell && d.spell_subtype == SpellSubtype::None && d.card_type.contains("Corrupt") {
-                for pt in gs.players[pidx].board.iter_mut() {
-                    if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
-                        pt.plus_counters += 1; pt.max_vitality += 1; pt.vitality += 1;
-                    }
-                }
-            }
-            // Greed's draw happens at cast time, before the patron resolves.
-            if greed {
-                gs.draw_card(pidx);
-            }
-            // Dispell interrupt for Nodes/Arenas is checked here (on cast) as in
-            // Python's _check_dispell_on_* path; for simplicity we fold it into the
-            // push by letting the response window's point-check handle spells and
-            // doing the permanent Dispell check just before pushing.
-            let opp = 1 - pidx;
-            if matches!(d.spell_subtype, SpellSubtype::Node | SpellSubtype::Arena)
-                && check_dispell(gs, pidx, opp, card.id, a0, a1)
-            {
-                gs.move_to_graveyard(pidx, card);
-                gs.check_deaths();
-                return;
-            }
-            let new_uid = gs.new_uid();
-            let item = StackItem {
-                uid: new_uid,
-                controller: pidx,
-                is_spell: d.kind == Kind::Spell,
-                negated: false,
-                kind: StackKind::PlayCard,
-                card: Some(card),
-                patron_uid: 0,
-                target_uid,
-                target_pidx,
-                target_kind,
-                mode,
-                alt_mode,
-            };
-            if d.name == "Alpha Defender" {
-                // This Instant patron enters before block assignment, not during
-                // combat damage when the pending Fast plays resolve.
-                resolve_stack_item(gs, item, a0, a1);
-            } else {
-                push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
-            }
-        }
+        Action::PlayCard { .. } => { cast_hand_card(gs, pidx, act, false, a0, a1); }
+        _ if !main_window(gs, pidx) || gs.winner.is_some() => {}
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
         }
@@ -893,17 +897,18 @@ fn hero_attack_patron<A: Policy + ?Sized, B: Policy + ?Sized>(
     };
     let w = gs.players[atk].weapon.as_ref().unwrap();
     let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.name() == "Sand Spear");
-    let info = AttackerInfo { uid: 0, is_hero: true, attack: w_atk, keywords: w.def().keywords.0, vitality: 0 };
+    let info = AttackerInfo { uid: 0, is_hero: true, attack: w_atk, keywords: w.def().keywords.0, vitality: 0, blocker_uid: Some(target_uid) };
     gs.players[atk].hero_attacks_this_turn += 1;
     gs.in_attack_step = true;
     // The solo action already chose its Vindicator blocker. A response can
     // remove that blocker, but cannot add another one to this attack.
     combat_window(gs, atk, &[info], false, a0, a1);
+    resolve_stack(gs, a0, a1);
     if gs.players[atk].weapon.is_none() || gs.winner.is_some() {
         gs.in_attack_step = false;
         return;
     }
-    if gs.find_patron(target_uid).is_none() {
+    if gs.find_patron(target_uid).is_none_or(|(p, i)| p != def || gs.players[p].board[i].is_asleep()) {
         gs.apply_hero_damage(def, w_atk);
         spend_weapon_durability(gs, atk);
         gs.in_attack_step = false;
@@ -966,58 +971,46 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
     }
 }
 
-fn can_play_alpha(gs: &GameState, pidx: usize, id: CardId) -> bool {
-    if !gs.in_attack_step || gs.has_timeline_remnant(1 - pidx) {
-        return false;
-    }
-    // Shifting Entropy modifies spells, not this patron. Alpha specifically
-    // requires an Instant play, not a Fast play queued for combat damage.
-    gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| speed_code(card_def(id).speed)) == 2
-}
-
-/// Optional attack-step plays. For now this exposes Alpha Defender's required
-/// window; other combat spells and abilities are not enumerated here.
+/// Optional attack-step plays. Fast plays stay pending until damage; Instants
+/// can change which patrons exist before blockers are assigned.
 fn combat_window<A: Policy + ?Sized, B: Policy + ?Sized>(
     gs: &mut GameState, atk: usize, attackers: &[AttackerInfo], before_blockers: bool, a0: &A, a1: &B,
 ) -> bool {
     let mut acted = false;
     let def = 1 - atk;
     let mut actions = Vec::new();
-    for pidx in if before_blockers { [atk, def] } else { [def, atk] } {
+    let mut next = if before_blockers { atk } else { def };
+    let mut passes = 0;
+    for _ in 0..40 {
+        if passes == 2 || gs.winner.is_some() { break; }
+        let pidx = next;
+        next = 1 - pidx;
         actions.clear();
-        for (i, c) in gs.players[pidx].hand.iter().enumerate() {
-            if c.name() == "Alpha Defender" && can_play_alpha(gs, pidx, c.id) {
-                let (col, gray) = gs.card_cost(pidx, c.id);
-                if gs.can_pay(pidx, col, gray) {
-                    if actions.is_empty() {
-                        actions.push(Action::Pass);
-                    }
-                    exile_cast_actions(gs, pidx, i, &mut actions);
-                }
-            }
-        }
+        actions.push(Action::Pass);
+        card_actions(gs, pidx, &mut actions);
         if actions.len() <= 1 {
+            passes += 1;
             continue;
         }
-        // The previous player may have paid with a declared attacker or the
-        // attacking hero's weapon. Don't offer the next policy stale attackers.
         let live_attackers;
-        let attackers = if acted {
+        let visible = if acted {
             live_attackers = attackers.iter().copied().filter(|a| {
-                if a.is_hero { gs.players[atk].weapon.is_some() } else { gs.find_patron(a.uid).is_some() }
+                if a.is_hero { gs.players[atk].weapon.is_some() } else {
+                    gs.find_patron(a.uid).is_some_and(|(p, i)| p == atk && !gs.players[p].board[i].is_asleep())
+                }
             }).collect::<Vec<_>>();
             live_attackers.as_slice()
-        } else {
-            attackers
-        };
+        } else { attackers };
         let choice = if pidx == 0 {
-            a0.choose_combat_play(gs, pidx, attackers, before_blockers, &actions)
+            a0.choose_combat_play(gs, pidx, visible, before_blockers, &actions)
         } else {
-            a1.choose_combat_play(gs, pidx, attackers, before_blockers, &actions)
+            a1.choose_combat_play(gs, pidx, visible, before_blockers, &actions)
         };
-        if let Some(&act @ Action::PlayCard { .. }) = actions.get(choice) {
-            apply_action(gs, pidx, act, a0, a1);
+        if actions.get(choice).is_some_and(|&act| cast_hand_card(gs, pidx, act, false, a0, a1)) {
             acted = true;
+            passes = 0;
+        } else {
+            passes += 1;
         }
     }
     acted
@@ -1110,7 +1103,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
     let descr = |gs: &GameState, &(is_hero, uid): &(bool, u32)| -> AttackerInfo {
         if is_hero {
             let w = gs.players[atk].weapon.as_ref().unwrap();
-            AttackerInfo { uid: 0, is_hero: true, attack: w.attack, keywords: w.def().keywords.0, vitality: 0 }
+            AttackerInfo { uid: 0, is_hero: true, attack: w.attack, keywords: w.def().keywords.0, vitality: 0, blocker_uid: None }
         } else {
             let (p, i) = gs.find_patron(uid).unwrap();
             let pt = &gs.players[p].board[i];
@@ -1120,6 +1113,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
                 attack: pt.current_attack(gs),
                 keywords: pt.def().keywords.0 | pt.temp_keywords,
                 vitality: pt.vitality,
+                blocker_uid: None,
             }
         }
     };
@@ -1127,9 +1121,12 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
     if combat_window(gs, atk, &infos, true, a0, a1) {
         // Alpha's cost can remove one of your already-declared attackers.
         attackers.retain(|&(hero, uid)| {
-            if hero { gs.players[atk].weapon.is_some() } else { gs.find_patron(uid).is_some() }
+            if hero { gs.players[atk].weapon.is_some() } else {
+                gs.find_patron(uid).is_some_and(|(p, i)| p == atk && !gs.players[p].board[i].is_asleep())
+            }
         });
-        if attackers.is_empty() {
+        if attackers.is_empty() || gs.winner.is_some() {
+            resolve_stack(gs, a0, a1);
             gs.in_attack_step = false;
             return;
         }
@@ -1183,9 +1180,11 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
         }
     }
 
-    if !attackers.is_empty() {
-        combat_window(gs, atk, &infos, false, a0, a1);
+    for (info, &blocker) in infos.iter_mut().zip(&assignments) {
+        info.blocker_uid = blocker;
     }
+    combat_window(gs, atk, &infos, false, a0, a1);
+    resolve_stack(gs, a0, a1);
     let h = gs.hardened_amount();
     // --- Resolve combat damage left to right ---
     for k in 0..attackers.len() {
@@ -1349,7 +1348,7 @@ fn check_sand_monster<A: Policy + ?Sized, B: Policy + ?Sized>(
     }
     // Sand Monster is Instant (base speed 2); Timeline Remnant/Shifting Entropy
     // can slow it below interrupt speed, disabling it.
-    if gs.effective_speed(opp, 2) == 0 {
+    if gs.has_timeline_remnant(1 - opp) {
         return false;
     }
     let sm_id = match crate::registry::id_by_name("Sand Monster") {
@@ -1416,50 +1415,34 @@ fn check_dispell<A: Policy + ?Sized, B: Policy + ?Sized>(
     true
 }
 
-/// Spend 1 weapon durability; on break, apply Kingslayer Wither (return to hand
-/// at -1 attack, exile at 0) or send a normal weapon to the graveyard.
 fn spend_weapon_durability(gs: &mut GameState, pidx: usize) {
-    let broke;
-    let (wid, wowner, wname, wpen);
-    {
-        let w = match gs.players[pidx].weapon.as_mut() {
-            Some(w) => w,
-            None => return,
-        };
+    if let Some(w) = gs.players[pidx].weapon.as_mut() {
         w.durability -= 1;
-        broke = w.durability <= 0;
-        wid = w.id;
-        wowner = w.owner;
-        wname = w.name();
-        wpen = w.wither_penalty;
+        if w.durability <= 0 { destroy_weapon(gs, pidx); }
     }
-    if !broke {
-        return;
-    }
-    gs.players[pidx].weapon = None;
-    if wname == "Kingslayer" {
-        // Wither: return to hand with +1 penalty (-1 attack); exile if attack hits 0.
-        let new_pen = wpen + 1;
-        let base_atk = card_def(wid).attack;
-        if base_atk - new_pen <= 0 {
-            let uid = gs.new_uid();
-            gs.move_to_exile(wowner, CardInst { uid, id: wid, owner: wowner, wither_penalty: new_pen });
+}
+
+/// Breakage and replacement are both destruction; exile bypasses this path.
+fn destroy_weapon(gs: &mut GameState, pidx: usize) {
+    let Some(w) = gs.players[pidx].weapon.take() else { return };
+    let mut card = CardInst { uid: w.uid, id: w.id, owner: w.owner, wither_penalty: w.wither_penalty };
+    if w.has_keyword(Keywords::WITHER) {
+        card.wither_penalty += 1;
+        if w.attack <= 1 {
+            gs.move_to_exile(w.owner, card);
         } else {
-            let uid = gs.new_uid();
-            gs.players[wowner].hand.push(CardInst { uid, id: wid, owner: wowner, wither_penalty: new_pen });
+            gs.players[w.owner].hand.push(card);
         }
     } else {
-        let uid = gs.new_uid();
-        gs.move_to_graveyard(wowner, CardInst { uid, id: wid, owner: wowner, wither_penalty: 0 });
+        gs.move_to_graveyard(w.owner, card);
     }
 }
 
 // ===================== Stack subsystem =====================
 // Faithful to Python: spells/abilities go on the stack, a response window lets
 // the opponent (then the initiator) respond at Fast/Instant speed, and when both
-// pass the stack resolves LIFO. Instants that are played as responses still use
-// this window machinery; point-check interrupts (Sand Monster/Counterspell) fire
-// on the top spell as in Python's _open_response_window.
+// pass the stack resolves LIFO (deferred until damage during combat). Instants
+// resolve directly; Sand Monster can interrupt either a stack spell or an Instant.
 
 use crate::state::{StackItem, StackKind};
 
@@ -1516,10 +1499,7 @@ fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameSta
     while consecutive_passes < 2 && safety < 20 && gs.winner.is_none() && !gs.stack.is_empty() {
         safety += 1;
         let resp = if next == 0 { a0.respond_to_stack(gs, next) } else { a1.respond_to_stack(gs, next) };
-        let acted = match resp {
-            Some(act) => apply_response(gs, next, act, a0, a1),
-            None => false,
-        };
+        let acted = resp.is_some_and(|act| cast_hand_card(gs, next, act, true, a0, a1));
         if acted {
             consecutive_passes = 0;
             interrupt_top_spell(gs, a0, a1);
@@ -1530,45 +1510,53 @@ fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameSta
     }
 }
 
-/// Apply a response action (a Fast/Instant card from hand). Returns true if a
-/// response was actually played. Pushes onto the stack (no auto-resolve; the
-/// window loop manages resolution).
-fn apply_response<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) -> bool {
-    if let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act {
-        let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
-        let d = c.def();
-        if d.name == "Alpha Defender" && !can_play_alpha(gs, pidx, c.id) {
-            return false;
+/// Common cast path: direct, combat and stack response plays all check the
+/// same timing, targets and costs. The caller owns any open response loop.
+fn cast_hand_card<A: Policy + ?Sized, B: Policy + ?Sized>(
+    gs: &mut GameState, pidx: usize, act: Action, responding: bool, a0: &A, a1: &B,
+) -> bool {
+    let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
+    let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
+    let d = c.def();
+    let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
+    let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode };
+    if !valid_target(gs, pidx, d.name, target) { return false; }
+    let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, alt_mode) else { return false };
+
+    if d.kind == Kind::Spell && d.card_type.contains("Corrupt") {
+        for pt in gs.players[pidx].board.iter_mut().filter(|p| p.name() == "Manaborn Centipede" && !p.is_asleep()) {
+            pt.plus_counters += 1;
+            pt.max_vitality += 1;
+            pt.vitality += 1;
         }
-        // Only Fast/Instant cards are legal responses (honor per-game speed override).
-        let base = gs.overrides.get(&c.id).and_then(|o| o.speed).unwrap_or(speed_code(d.speed));
-        if d.name != "Alpha Defender" && gs.effective_speed(pidx, base) == 0 {
-            return false;
-        }
-        let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, 0) else { return false };
-        let new_uid = gs.new_uid();
-        let item = StackItem {
-            uid: new_uid,
-            controller: pidx,
-            is_spell: d.kind == Kind::Spell,
-            negated: false,
-            kind: StackKind::PlayCard,
-            card: Some(c),
-            patron_uid: 0,
-            target_uid,
-            target_pidx,
-            target_kind,
-            mode,
-            alt_mode,
-        };
-        if d.name == "Alpha Defender" {
-            resolve_stack_item(gs, item, a0, a1);
-        } else {
-            gs.stack.push(item);
-        }
+    }
+    let opp = 1 - pidx;
+    if matches!(d.spell_subtype, SpellSubtype::Node | SpellSubtype::Arena | SpellSubtype::Rune)
+        && check_dispell(gs, pidx, opp, c.id, a0, a1)
+    {
+        gs.move_to_graveyard(c.owner, c);
         return true;
     }
-    false
+    if speed == 2 && d.kind == Kind::Spell && check_sand_monster(gs, pidx, opp, c.id, c.uid, a0, a1) {
+        return true;
+    }
+    let item = StackItem {
+        uid: gs.new_uid(), controller: pidx, is_spell: d.kind == Kind::Spell,
+        negated: false, kind: StackKind::PlayCard, card: Some(c), patron_uid: 0,
+        target_uid, target_pidx, target_kind, mode, alt_mode,
+    };
+    if speed == 2 {
+        // Instants resolve without adding to the pending stack. Sand Monster
+        // above is a dedicated interrupt; general nested Instant priority is
+        // not modeled here yet.
+        resolve_stack_item(gs, item, a0, a1);
+        gs.check_deaths();
+    } else if responding {
+        gs.stack.push(item);
+    } else {
+        push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
+    }
+    true
 }
 
 fn speed_code(s: Speed) -> u8 {
@@ -1616,21 +1604,25 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
     };
     let d = card_def(c.id);
     let ti = TargetInfo { uid: item.target_uid, pidx: item.target_pidx, kind: item.target_kind, mode: item.mode };
+    if !valid_target(gs, pidx, d.name, ti) {
+        if !d.is_token { gs.move_to_graveyard(c.owner, c); }
+        return;
+    }
     match d.kind {
         Kind::Patron => {
             let uid = gs.summon_patron(pidx, c.id);
             if d.name == "Displaced Warrior" && item.alt_mode == 1 {
                 gs.grant_slumber(pidx, uid, 3);
+            } else if d.name == "Greedy Goblin" && item.alt_mode == 2 {
+                gs.draw_card(pidx);
             }
         }
         Kind::Weapon => {
-            if let Some(old) = gs.players[pidx].weapon.take() {
-                let uid = gs.new_uid();
-                gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
-            }
+            destroy_weapon(gs, pidx);
             let ov = gs.overrides.get(&c.id).copied().unwrap_or_default();
             let w_atk = ov.attack.unwrap_or(d.attack);
-            let w_dur = ov.durability.unwrap_or(d.durability);
+            let dur = ov.durability.unwrap_or(d.durability);
+            let w_dur = if d.name == "Kingslayer" { dur.min(2) } else { dur };
             gs.players[pidx].weapon = Some(Weapon {
                 uid: c.uid, id: c.id, owner: pidx,
                 attack: (w_atk - c.wither_penalty).max(1),
@@ -1654,8 +1646,7 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
                 gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
             }
             SpellSubtype::None => {
-                // (Corrupt-cast trigger for Manaborn Centipede fires on CAST in the
-                // main play path, not here, to avoid double-triggering.)
+                // Cast costs and Corrupt triggers were processed before resolution.
                 card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
                 // Token spells (Prismatic Crystal) vanish rather than going to the graveyard.
                 // Entropic Reversal exiles itself (per card text / flag).

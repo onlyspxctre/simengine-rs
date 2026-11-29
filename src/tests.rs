@@ -1,9 +1,6 @@
-//! Rule-interaction tests (Rust port of Python test_rules.py).
-//!
-//! Each test exercises the SAME rule as the Python suite and asserts the same
-//! tex-correct outcome, but constructs state Rust-natively (the engine is
-//! decoupled, so there is no imperative play_card/run_attack_step API to mirror
-//! 1:1). These are the regression safety net for combat/stack/card mechanics.
+//! Rule-interaction tests for card_game.tex. The original fixtures were ported
+//! from Python test_rules.py; new fixtures assert the printed rules directly
+//! with scripted policies, independent of how either engine's agents play.
 
 #[cfg(test)]
 mod rules {
@@ -135,8 +132,10 @@ mod rules {
             fn respond_to_stack(&self, _: &GameState, _: usize) -> Option<Action> { Some(self.0) }
         }
         let mut gs = dummy();
+        gs.active_player = 1;
         let entropy = give(&mut gs, 1, "Shifting Entropy");
         play(&mut gs, 1, entropy, 0); // Repress is Fast for P1.
+        gs.active_player = 0;
         let alpha = give(&mut gs, 1, "Alpha Defender");
         let repress = give(&mut gs, 1, "Repress");
         let cost = give(&mut gs, 1, "Mana Shield");
@@ -158,6 +157,7 @@ mod rules {
     #[test]
     fn alpha_rejects_illegal_timing_and_exile_choices() {
         let mut gs = dummy();
+        gs.active_player = 1;
         let alpha = give(&mut gs, 1, "Alpha Defender");
         let cost = give(&mut gs, 1, "Mana Shield");
         let immune = place(&mut gs, 1, "Timeless Champion", 6, 6, 0, false);
@@ -256,6 +256,342 @@ mod rules {
         assert!(alpha.summoning_sick);
     }
 
+    // The following fixtures test table rules with fixed choices, not agent
+    // quality. A missing choice is observable as an unchanged hand/board.
+    struct CombatScript {
+        play: Action,
+        before: bool,
+        block: Option<u32>,
+    }
+
+    impl Policy for CombatScript {
+        fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+        fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
+            if before == self.before { actions.iter().position(|a| *a == self.play).unwrap_or(0) } else { 0 }
+        }
+        fn choose_blocks(&self, _: &GameState, _: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+            vec![self.block; attackers.len()]
+        }
+    }
+
+    struct Respond(Action);
+    impl Policy for Respond {
+        fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+        fn respond_to_stack(&self, _: &GameState, _: usize) -> Option<Action> { Some(self.0) }
+    }
+
+    #[test]
+    fn neutral_mana_cannot_pay_colored_but_colored_pays_gray() {
+        let mut gs = dummy();
+        let p = &mut gs.players[0];
+        p.sources_total = 0;
+        p.floating_neutral = 2;
+        assert!(!gs.can_pay(0, 1, 0));
+        assert!(gs.can_pay(0, 0, 2));
+        gs.players[0].floating_colored = 2;
+        assert!(gs.can_pay(0, 1, 3));
+        gs.pay_cost(0, 1, 3);
+        assert_eq!(gs.players[0].available_total_mana(), 0);
+        assert_eq!(gs.players[0].sources_tapped, 0);
+    }
+
+    #[test]
+    fn each_failed_draw_creates_one_opposing_reaper() {
+        let mut gs = dummy();
+        gs.players[0].main_deck.truncate(1);
+        assert!(gs.draw_card(0).is_some());
+        assert!(gs.draw_card(0).is_none());
+        assert!(gs.draw_card(0).is_none());
+        assert_eq!(gs.players[0].hand.len(), 1);
+        assert!(gs.players[0].board.is_empty());
+        assert_eq!(gs.players[1].board.iter().map(|p| p.name()).collect::<Vec<_>>(), ["The Grim Reaper"; 2]);
+    }
+
+    #[test]
+    fn sand_monster_is_only_an_interrupt_not_a_main_phase_patron() {
+        let mut gs = dummy();
+        let uid = give(&mut gs, 0, "Sand Monster");
+        assert_eq!(legal_actions(&gs, 0), [Action::Pass]);
+        play(&mut gs, 0, uid, 0);
+        assert_eq!(gs.players[0].hand[0].uid, uid);
+        assert!(gs.players[0].board.is_empty());
+        assert_eq!(gs.players[0].sources_tapped, 0);
+    }
+
+    #[test]
+    fn off_turn_fast_play_needs_a_pending_stack_during_combat() {
+        let mut gs = dummy();
+        let attacker = place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+        let flurry = give(&mut gs, 1, "Flurry");
+        let cast = CombatScript { play: Action::play(0), before: true, block: None };
+        attack(&mut gs, &NoResp, &cast);
+        assert_eq!(gs.players[1].hand[0].uid, flurry);
+        assert_eq!(gs.players[1].vitality, 26);
+        assert_eq!(gs.players[0].vitality, 30);
+        let (p, i) = gs.find_patron(attacker).unwrap();
+        assert_eq!(gs.players[p].board[i].vitality, 3);
+    }
+
+    #[test]
+    fn combat_fast_stack_waits_until_after_blockers_and_admits_a_fast_response() {
+        struct FastDefender(u32);
+        impl Policy for FastDefender {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn respond_to_stack(&self, _: &GameState, _: usize) -> Option<Action> { Some(Action::play(0)) }
+            fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
+                assert_eq!(gs.stack.len(), 2);
+                assert_eq!(gs.players[p].board[0].uid, self.0);
+                assert_eq!(gs.players[p].board[0].vitality, 1);
+                vec![Some(self.0)]
+            }
+        }
+        let mut gs = dummy();
+        place(&mut gs, 0, "Greedy Goblin", 4, 4, 0, false);
+        let blocker = place(&mut gs, 1, "Greedy Goblin", 1, 1, 0, false);
+        give(&mut gs, 0, "Flurry");
+        give(&mut gs, 1, "Flurry");
+        let atk = CombatScript { play: Action::play(0), before: true, block: None };
+        attack(&mut gs, &atk, &FastDefender(blocker));
+        assert_eq!(gs.players[0].vitality, 28);
+        assert_eq!(gs.players[1].vitality, 24);
+        assert_eq!(gs.players[0].board[0].vitality, 2);
+        assert!(gs.find_patron(blocker).is_none());
+        assert!(gs.stack.is_empty());
+    }
+
+    #[test]
+    fn shifting_entropy_slows_instant_spells_but_not_instant_patrons() {
+        struct Beta;
+        impl Policy for Beta {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
+                assert!(before);
+                assert!(!actions.contains(&Action::play(0))); // Mana Shield is now Fast on an empty stack.
+                actions.iter().position(|a| *a == Action::play(1)).unwrap()
+            }
+            fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
+                assert_eq!(gs.players[p].board[0].name(), "Beta Defender");
+                vec![Some(gs.players[p].board[0].uid)]
+            }
+        }
+        let mut gs = dummy();
+        let entropy = give(&mut gs, 0, "Shifting Entropy");
+        play(&mut gs, 0, entropy, 0);
+        place(&mut gs, 0, "Greedy Goblin", 4, 4, 0, false);
+        give(&mut gs, 1, "Mana Shield");
+        give(&mut gs, 1, "Beta Defender");
+        attack(&mut gs, &NoResp, &Beta);
+        assert_eq!(gs.players[1].vitality, 30);
+        assert_eq!(gs.players[1].sources_tapped, 2);
+        assert_eq!(gs.players[1].hand[0].name(), "Mana Shield");
+    }
+
+    #[test]
+    fn instant_mana_shield_resolves_in_time_to_assign_its_tokens() {
+        struct Shields;
+        impl Policy for Shields {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
+                if before { actions.iter().position(|a| *a == Action::play(0)).unwrap_or(0) } else { 0 }
+            }
+            fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
+                assert!(gs.stack.is_empty());
+                assert_eq!(gs.players[p].board.len(), 2);
+                vec![Some(gs.players[p].board[0].uid)]
+            }
+        }
+        let mut gs = dummy();
+        gs.players[1].vitality = 4;
+        place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+        give(&mut gs, 1, "Mana Shield");
+        attack(&mut gs, &NoResp, &Shields);
+        assert_eq!(gs.players[1].vitality, 4);
+        assert_eq!(gs.players[1].board.len(), 1);
+        assert_eq!(gs.players[1].sources_tapped, 4);
+        assert!(gs.players[1].graveyard.iter().all(|c| c.name() != "Mana Shield Token"));
+    }
+
+    #[test]
+    fn fast_decapitate_resolves_after_block_assignment_before_damage() {
+        let mut gs = dummy();
+        place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+        let blocker = place(&mut gs, 1, "Rockfaced Troll", 3, 5, 0, false);
+        gs.players[1].board[0].vitality -= 1; // damaged, not unkillably healthy
+        let decap = give(&mut gs, 0, "Decapitate");
+        let a = CombatScript { play: Action::play_target(0, blocker), before: false, block: None };
+        let d = CombatScript { play: Action::Pass, before: false, block: Some(blocker) };
+        attack(&mut gs, &a, &d);
+        assert!(gs.find_patron(blocker).is_none());
+        assert_eq!(gs.players[0].graveyard[0].uid, decap);
+        assert_eq!(gs.players[1].graveyard[0].uid, blocker);
+        assert_eq!(gs.players[1].vitality, 26);
+        assert_eq!(gs.players[0].board[0].vitality, 3);
+        assert!(gs.stack.is_empty());
+    }
+
+    #[test]
+    fn flame_spear_needs_a_speed_change_to_play_after_blockers() {
+        for fast in [false, true] {
+            let mut gs = dummy();
+            place(&mut gs, 0, "Greedy Goblin", 4, 4, 0, false);
+            let blocker = place(&mut gs, 1, "Greedy Goblin", 1, 3, 0, false);
+            give(&mut gs, 0, "Flame Spear");
+            if fast {
+                gs.overrides.insert(id("Flame Spear"), crate::state::CardOverride { speed: Some(1), ..Default::default() });
+            }
+            let a = CombatScript { play: Action::play_target(0, blocker), before: false, block: None };
+            let d = CombatScript { play: Action::Pass, before: false, block: Some(blocker) };
+            attack(&mut gs, &a, &d);
+            assert_eq!(gs.players[1].vitality, if fast { 24 } else { 30 }); // 4 combat + 2 excess when Fast
+            assert_eq!(gs.players[0].hand.len(), usize::from(!fast));
+            assert_eq!(gs.players[0].board[0].vitality, if fast { 4 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn flame_spear_is_five_and_friendly_cleaving_hits_the_opponent() {
+        let mut gs = dummy();
+        let friendly = place(&mut gs, 0, "Greedy Goblin", 2, 3, 0, false);
+        let spear = give(&mut gs, 0, "Flame Spear");
+        assert!(legal_actions(&gs, 0).contains(&Action::play_target(0, friendly)));
+        play(&mut gs, 0, spear, friendly);
+        assert!(gs.find_patron(friendly).is_none());
+        assert_eq!(gs.players[0].vitality, 30);
+        assert_eq!(gs.players[1].vitality, 28);
+    }
+
+    #[test]
+    fn fast_responses_are_lifo_and_invalid_target_voids_entire_spell() {
+        let mut gs = dummy();
+        let target = place(&mut gs, 1, "Greedy Goblin", 2, 1, 0, false);
+        let tp = give(&mut gs, 0, "Time Passage");
+        let flurry = give(&mut gs, 1, "Flurry");
+        let deck_len = gs.players[0].main_deck.len();
+        apply_action(&mut gs, 0, Action::play_at(0, target, 1, 1, 1), &NoResp, &Respond(Action::play(0)));
+        assert!(gs.find_patron(target).is_none());
+        assert_eq!(gs.players[0].main_deck.len(), deck_len); // no milling when the spell fizzles
+        assert_eq!(gs.players[0].graveyard[0].uid, tp);
+        assert!(gs.players[1].graveyard.iter().any(|c| c.uid == flurry));
+        assert_eq!(gs.players[0].sources_tapped, 2); // paid mana isn't refunded
+        assert!(gs.stack.is_empty());
+    }
+
+    #[test]
+    fn flash_interrupt_is_instant_for_one_mana_and_greed_waits_to_resolve() {
+        struct InspectAndFlash(usize);
+        impl Policy for InspectAndFlash {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn respond_to_stack(&self, gs: &GameState, _: usize) -> Option<Action> {
+                let top = gs.stack.last().unwrap();
+                assert_eq!(top.card.as_ref().unwrap().name(), "Greedy Goblin");
+                assert_eq!(gs.players[0].main_deck.len(), self.0, "Greed must not draw at cast time");
+                if gs.players[1].sources_tapped == 0 { Some(Action::play(0)) } else { None }
+            }
+        }
+        let mut gs = dummy();
+        gs.players[1].sources_total = 1;
+        let goblin = give(&mut gs, 0, "Greedy Goblin");
+        give(&mut gs, 1, "Flash of Knowledge");
+        let before = gs.players[0].main_deck.len();
+        let greed = legal_actions(&gs, 0).into_iter().find(|a| matches!(a, Action::PlayCard { alt_mode: 2, .. })).unwrap();
+        apply_action(&mut gs, 0, greed, &NoResp, &InspectAndFlash(before));
+        assert_eq!(gs.players[0].sources_tapped, 3);
+        assert_eq!(gs.players[0].hand.len(), 1);
+        assert_ne!(gs.players[0].hand[0].uid, goblin);
+        assert_eq!(gs.players[1].sources_tapped, 1);
+        assert_eq!(gs.players[1].hand.len(), 2);
+        assert!(gs.stack.is_empty());
+    }
+
+    #[test]
+    fn time_passage_can_target_a_hero_but_cannot_cast_without_two_cards() {
+        let mut gs = dummy();
+        gs.players[0].main_deck.truncate(1);
+        give(&mut gs, 0, "Time Passage");
+        let burn = Action::play_at(0, 0, 1, 2, 1);
+        assert_eq!(legal_actions(&gs, 0), [Action::Pass]);
+        apply_action(&mut gs, 0, burn, &NoResp, &NoResp);
+        assert_eq!(gs.players[0].sources_tapped, 0);
+        let uid = gs.new_uid();
+        gs.players[0].main_deck.push(CardInst { uid, id: id("Greedy Goblin"), owner: 0, wither_penalty: 0 });
+        assert!(legal_actions(&gs, 0).contains(&burn));
+        apply_action(&mut gs, 0, burn, &NoResp, &NoResp);
+        assert!(gs.players[0].main_deck.is_empty());
+        assert_eq!(gs.players[1].vitality, 27);
+        assert_eq!(gs.players[0].graveyard.len(), 3);
+    }
+
+    #[test]
+    fn targeted_removal_rejects_spellguard_and_slumber_but_meteor_is_untargeted() {
+        let mut gs = dummy();
+        let guard = place(&mut gs, 1, "Null Golem", 3, 3, 0, false);
+        let sleeping = place(&mut gs, 1, "Greedy Goblin", 2, 2, 2, false);
+        give(&mut gs, 0, "Mana Slice");
+        for uid in [guard, sleeping] {
+            let cast = Action::play_target(0, uid);
+            assert!(!legal_actions(&gs, 0).contains(&cast));
+            apply_action(&mut gs, 0, cast, &NoResp, &NoResp);
+        }
+        assert_eq!(gs.players[0].sources_tapped, 0);
+        let meteor = give(&mut gs, 0, "Meteor Shower");
+        play(&mut gs, 0, meteor, 0);
+        assert!(gs.find_patron(guard).is_none());
+        assert_eq!(gs.players[1].board[0].uid, sleeping);
+        assert_eq!(gs.players[1].board[0].vitality, 2);
+        assert_eq!(gs.players[1].vitality, 25);
+    }
+
+    #[test]
+    fn banish_exiles_board_cards_instead_of_destroying_them() {
+        for (name, kind) in [("Kingslayer", 3), ("The Godrays", 4), ("Warped Reality", 5), ("Death Ward", 6)] {
+            let mut gs = dummy();
+            gs.active_player = 1;
+            let target = give(&mut gs, 1, name);
+            play(&mut gs, 1, target, 0);
+            gs.active_player = 0;
+            give(&mut gs, 0, "Banish");
+            let cast = Action::play_at(0, target, 1, kind, 0);
+            assert!(legal_actions(&gs, 0).contains(&cast), "missing target {name}");
+            apply_action(&mut gs, 0, cast, &NoResp, &NoResp);
+            assert_eq!(gs.players[1].exile[0].uid, target);
+            assert!(gs.players[1].hand.is_empty(), "exile must not trigger Wither");
+            assert!(gs.players[1].graveyard.is_empty());
+            assert!(gs.players[1].weapon.is_none() && gs.players[1].nodes.is_empty()
+                && gs.players[1].runes.is_empty() && gs.arena.is_none());
+        }
+    }
+
+    #[test]
+    fn omega_destruction_exiles_but_decapitate_obliterates() {
+        let mut gs = dummy();
+        let destroyed = place(&mut gs, 1, "Omega Defender", 0, 8, 0, false);
+        gs.apply_patron_damage(1, 0, 8, false);
+        assert_eq!(gs.players[1].exile[0].uid, destroyed);
+        let obliterated = place(&mut gs, 1, "Omega Defender", 0, 8, 0, false);
+        gs.apply_patron_damage(1, 0, 1, false);
+        let decap = give(&mut gs, 0, "Decapitate");
+        play(&mut gs, 0, decap, obliterated);
+        assert_eq!(gs.players[1].graveyard[0].uid, obliterated);
+        assert_eq!(gs.players[1].exile.len(), 1);
+    }
+
+    #[test]
+    fn replacing_a_kingslayer_triggers_wither_and_reequip_uses_reduced_attack() {
+        let mut gs = dummy();
+        let king = give(&mut gs, 0, "Kingslayer");
+        gs.overrides.insert(id("Kingslayer"), crate::state::CardOverride { durability: Some(4), ..Default::default() });
+        play(&mut gs, 0, king, 0);
+        assert_eq!(gs.players[0].weapon.as_ref().unwrap().durability, 2);
+        let axe = give(&mut gs, 0, "Crimson Stained Axe");
+        play(&mut gs, 0, axe, 0);
+        assert_eq!(gs.players[0].hand[0].uid, king);
+        assert_eq!(gs.players[0].hand[0].wither_penalty, 1);
+        gs.players[0].sources_tapped = 0;
+        play(&mut gs, 0, king, 0);
+        assert_eq!(gs.players[0].weapon.as_ref().unwrap().attack, 4);
+        assert_eq!(gs.players[0].graveyard[0].uid, axe);
+    }
+
     // --- Grim Reaper shared bonus ---
     #[test]
     fn grim_reaper_shared_bonus() {
@@ -343,6 +679,7 @@ mod rules {
     #[test]
     fn mana_shield_tokens() {
         let mut gs = dummy();
+        gs.active_player = 1;
         gs.players[1].sources_total = 7; // cost = max(1, 7-6) = 1
         let (col, _g) = gs.card_cost(1, id("Mana Shield"));
         assert_eq!(col, 1);
@@ -410,10 +747,11 @@ mod rules {
         gs.players[1].sources_tapped = 0;
         gs.players[1].floating_colored = 0;
         let msl1 = give(&mut gs, 1, "Mana Slice");
-        // apply directly as caster=1 while active_player=0
         let hi = gs.players[1].hand.iter().position(|c| c.uid == msl1).unwrap();
-        let a = NoResp;
-        apply_action(&mut gs, 1, Action::play_target(hi, hl), &a, &a);
+        let slice = Action::play_target(hi, hl);
+        apply_action(&mut gs, 1, slice, &NoResp, &NoResp);
+        assert!(gs.find_patron(hl).is_some()); // no open window
+        attack(&mut gs, &NoResp, &CombatScript { play: slice, before: true, block: None });
         assert!(!gs.players[0].board.iter().any(|p| p.uid == hl));
         assert_eq!(gs.players[1].floating_colored, 1); // out of turn -> refund 1
     }

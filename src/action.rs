@@ -59,15 +59,11 @@ impl Action {
     }
 
     pub fn play_target(hand_idx: usize, target_uid: u32) -> Action {
-        Action::PlayCard {
-            hand_idx,
-            target_uid,
-            target_pidx: -1,
-            target_kind: 1,
-            mode: 0,
-            alt_mode: 0,
-            exile: None,
-        }
+        Self::play_at(hand_idx, target_uid, -1, 1, 0)
+    }
+
+    pub fn play_at(hand_idx: usize, target_uid: u32, target_pidx: i32, target_kind: u8, mode: u8) -> Action {
+        Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode: 0, exile: None }
     }
 }
 
@@ -160,6 +156,7 @@ pub struct AttackerInfo {
     pub attack: i32,
     pub keywords: u16,
     pub vitality: i32, // attacker's own vitality (0 for hero)
+    pub blocker_uid: Option<u32>, // populated after blockers are assigned
 }
 
 /// Which card a deck slot refers to, for deck specs coming from Python.

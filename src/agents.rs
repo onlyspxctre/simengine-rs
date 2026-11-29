@@ -7,6 +7,7 @@
 //! not move-for-move.
 
 use crate::action::{Action, AttackerInfo, ExileCost, Policy};
+use crate::card_hooks_impls::FLAME_SPEAR_DAMAGE;
 use crate::engine::legal_actions;
 use crate::registry::card_def;
 use crate::state::GameState;
@@ -79,17 +80,29 @@ pub fn heuristic_block_plan(gs: &GameState, def: usize, attackers: &[AttackerInf
     plan
 }
 
-/// Conservative shared Alpha policy, similar to Python's before-blockers
-/// heuristic. Legality is decided by the engine; this only decides whether to
-/// commit the mana and which eligible card to spend.
+/// Shared combat tactics. The engine decides timing and targets; the policy
+/// only chooses from the legal plays for the current window.
 pub fn heuristic_combat_play(
     gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action],
 ) -> usize {
-    if !before_blockers || pidx == gs.active_player {
-        return 0;
-    }
     let p = &gs.players[pidx];
     let h = gs.hardened_amount();
+    if pidx == gs.active_player && !before_blockers {
+        for (i, action) in actions.iter().enumerate() {
+            let Action::PlayCard { hand_idx, target_uid, .. } = *action else { continue };
+            let Some(a) = attackers.iter().find(|a| a.blocker_uid == Some(target_uid)) else { continue };
+            if gs.stack.iter().any(|item| item.target_uid == target_uid) { continue; }
+            let Some((side, j)) = gs.find_patron(target_uid) else { continue };
+            let pt = &gs.players[side].board[j];
+            match p.hand[hand_idx].name() {
+                "Decapitate" if a.attack > h => return i,
+                "Flame Spear" if pt.vitality <= FLAME_SPEAR_DAMAGE - h && a.attack >= 4 => return i,
+                _ => {}
+            }
+        }
+        return 0;
+    }
+    if !before_blockers || pidx == gs.active_player { return 0; }
     let incoming: i32 = attackers.iter().map(|a| (a.attack - h).max(0)).sum();
     let n_blockers = p.board.iter().filter(|pt| pt.can_block()).count();
     let need_blockers = incoming >= p.vitality - 6 || (attackers.len() > n_blockers && incoming >= 3);
@@ -101,7 +114,16 @@ pub fn heuristic_combat_play(
         return 0;
     }
 
-    actions.iter().enumerate().filter_map(|(i, action)| {
+    for (i, action) in actions.iter().enumerate() {
+        let Action::PlayCard { hand_idx, target_uid, .. } = *action else { continue };
+        if p.hand[hand_idx].name() == "Mana Slice"
+            && attackers.iter().any(|a| !a.is_hero && a.uid == target_uid && a.vitality <= 2 - h)
+        {
+            return i;
+        }
+    }
+
+    let alpha = actions.iter().enumerate().filter_map(|(i, action)| {
         let Action::PlayCard { hand_idx, exile: Some(exile), .. } = action else { return None };
         if p.hand.get(*hand_idx)?.name() != "Alpha Defender" {
             return None;
@@ -118,7 +140,11 @@ pub fn heuristic_combat_play(
             },
         };
         Some((i, key))
-    }).min_by_key(|&(_, key)| key).map_or(0, |(i, _)| i)
+    }).min_by_key(|&(_, key)| key).map(|(i, _)| i);
+    alpha.unwrap_or_else(|| actions.iter().position(|a| match *a {
+        Action::PlayCard { hand_idx, .. } => matches!(p.hand[hand_idx].name(), "Mana Shield" | "Beta Defender" | "Omega Defender"),
+        _ => false,
+    }).unwrap_or(0))
 }
 
 /// Shared tactical scoring of a candidate action, from pidx's view. Higher is
@@ -128,7 +154,7 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
     match act {
         Action::Pass => 0.0,
         Action::Attack { .. } => attack_value(gs, pidx),
-        Action::PlayCard { hand_idx, target_uid, exile, .. } => {
+        Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, exile, .. } => {
             let c = &gs.players[pidx].hand[*hand_idx];
             let extra_cost = match exile {
                 Some(ExileCost::Hand(uid)) => gs.players[pidx].hand.iter()
@@ -136,7 +162,9 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
                 _ => 0.0,
             };
             let base = play_value(gs, pidx, c.id) - extra_cost;
-            if *target_uid != 0 {
+            if *target_kind >= 2 {
+                if *target_pidx == pidx as i32 { -20.0 } else if *target_kind == 3 { base + 4.0 } else { base }
+            } else if *target_uid != 0 {
                 base + target_bonus(gs, pidx, c.id, *target_uid)
             } else {
                 base
@@ -179,14 +207,15 @@ fn target_bonus(gs: &GameState, pidx: usize, id: CardId, target_uid: u32) -> f32
     let d = card_def(id);
     if let Some((tp, i)) = gs.find_patron(target_uid) {
         if tp == pidx {
-            // friendly target (Scorn): value drawing + enrage synergy modestly
-            return 2.0;
+            // Scorn trades friendly vitality for a draw; other removal should
+            // not target our side just because the rules permit it.
+            return if d.name == "Scorn" { 2.0 } else { -20.0 };
         }
         // removal: value = threat removed, scaled; bonus if it kills.
         let th = threat(gs, tp, i);
         let h = gs.hardened_amount();
         let dmg = match d.name {
-            "Flame Spear" => (6 - h).max(0),
+            "Flame Spear" => (FLAME_SPEAR_DAMAGE - h).max(0),
             "Mana Slice" => (2 - h).max(0),
             "Ancient Prophecy" => (6 - h).max(0),
             "Time Passage" => (gs.flags.time_passage_dmg - h).max(0),
@@ -363,7 +392,7 @@ impl Policy for HeuristicPolicy {
             if let Some((tuid, tvit, tatk)) = best_target {
                 let h = gs.hardened_amount();
                 let kills = match d.name {
-                    "Flame Spear" => (6 - h).max(0) >= tvit,
+                    "Flame Spear" => (FLAME_SPEAR_DAMAGE - h).max(0) >= tvit,
                     "Mana Slice" => (2 - h).max(0) >= tvit,
                     "Banish" => true,
                     "Decapitate" => false, // needs damaged; skip in response for simplicity

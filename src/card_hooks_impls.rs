@@ -36,11 +36,13 @@ impl CardHooks for Decapitate {
         if let Some((pidx, i)) = board_idx(gs, t.uid) {
             let pt = &gs.players[pidx].board[i];
             if pt.can_be_targeted_by_spell(false) && pt.is_damaged() {
-                gs.destroy_patron(pidx, i); // obliterate (no Wither diff in sim)
+                gs.obliterate_patron(pidx, i);
             }
         }
     }
 }
+
+pub(crate) const FLAME_SPEAR_DAMAGE: i32 = 5;
 
 pub struct FlameSpear;
 impl CardHooks for FlameSpear {
@@ -49,14 +51,13 @@ impl CardHooks for FlameSpear {
             if !gs.players[tp].board[i].can_be_targeted_by_spell(false) {
                 return;
             }
-            // 6 fire damage with Cleaving excess to that patron's controller's hero.
             let h = gs.hardened_amount();
             let vit = gs.players[tp].board[i].vitality;
-            gs.apply_patron_damage(tp, i, 6, true);
-            let eff = (6 - h).max(0);
+            gs.apply_patron_damage(tp, i, FLAME_SPEAR_DAMAGE, true);
+            let eff = (FLAME_SPEAR_DAMAGE - h).max(0);
             let excess = (eff - vit).max(0);
             if excess > 0 {
-                // Cleaving always to the source's opponent (= tp here if we cast on enemy).
+                // Cleaving always hits the caster's opponent, even on a friendly target.
                 let opp = 1 - pidx;
                 gs.apply_hero_damage(opp, excess + h);
             }
@@ -318,12 +319,13 @@ impl CardHooks for MeteorShower {
 pub struct Banish;
 impl CardHooks for Banish {
     fn on_resolve(&self, gs: &mut GameState, _pidx: usize, _uid: u32, t: TargetInfo) {
-        // Exile a patron (most common target in-engine).
-        if let Some((tp, i)) = board_idx(gs, t.uid) {
-            let pt = &gs.players[tp].board[i];
-            if pt.can_be_targeted_by_spell(false) && !pt.def().immune_exile_obliterate {
-                gs.destroy_patron(tp, i);
-            }
+        let controller = if t.kind == 1 {
+            board_idx(gs, t.uid).map(|(p, _)| p)
+        } else {
+            usize::try_from(t.pidx).ok().filter(|&p| p <= 1)
+        };
+        if let Some(p) = controller {
+            crate::engine::exile_from_board(gs, p, t.uid);
         }
     }
 }
