@@ -302,9 +302,36 @@ impl GameState {
 // --- Turn loop (engine-driven; policy only picks actions) ---
 
 /// Play a full game between two policies; return the winning seat (0/1).
-pub fn play_game<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) -> usize {
+pub fn play_game<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> usize {
     setup_mulligan(gs, a0, a1);
     gs.active_player = 0;
+    continue_loop(gs, a0, a1, true);
+    finalize(gs);
+    gs.winner.unwrap()
+}
+
+/// Finish a game already in progress (used by MCTS rollouts). The active player
+/// finishes their current action phase, then normal turns continue to the end.
+pub fn play_out<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> usize {
+    if gs.winner.is_none() {
+        let pidx = gs.active_player;
+        action_phase(gs, pidx, a0, a1);
+        if gs.winner.is_none() {
+            end_phase(gs, pidx, a0, a1);
+            if gs.skip_opponent_turn_owner == Some(pidx) {
+                gs.skip_opponent_turn_owner = None;
+                gs.active_player = pidx;
+            } else {
+                gs.active_player = 1 - pidx;
+            }
+        }
+    }
+    continue_loop(gs, a0, a1, false);
+    finalize(gs);
+    gs.winner.unwrap()
+}
+
+fn continue_loop<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B, _fresh: bool) {
     while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
         gs.turn_number += 1;
         let pidx = gs.active_player;
@@ -324,6 +351,9 @@ pub fn play_game<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) -> us
             gs.active_player = 1 - pidx;
         }
     }
+}
+
+fn finalize(gs: &mut GameState) {
     if gs.winner.is_none() {
         gs.winner = Some(if gs.players[0].vitality > gs.players[1].vitality {
             0
@@ -335,10 +365,9 @@ pub fn play_game<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) -> us
             1
         });
     }
-    gs.winner.unwrap()
 }
 
-fn setup_mulligan<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) {
+fn setup_mulligan<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) {
     for (pidx, count) in [(0usize, 5usize), (1usize, 6usize)] {
         for _ in 0..count {
             if let Some(c) = gs.players[pidx].main_deck.first().cloned() {
@@ -433,7 +462,7 @@ fn draw_phase(gs: &mut GameState, pidx: usize) {
     }
 }
 
-fn action_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
+fn action_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
     for _ in 0..40 {
         if gs.winner.is_some() {
             return;
@@ -456,7 +485,7 @@ fn action_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a
     }
 }
 
-fn end_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
+fn end_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
     // Evanescent patrons die.
     loop {
         let i = gs.players[pidx]
@@ -621,7 +650,7 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
 }
 
 /// Apply a chosen action, mutating state. Card effects dispatch via hooks.
-pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) {
+pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) {
     match act {
         Action::Pass => {}
         Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode } => {
@@ -785,7 +814,7 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
 /// blocks by the defender's policy. Damage resolves left-to-right with First
 /// Strike, simultaneous damage, Cleaving (both directions), Enrage triggers,
 /// weapon durability, and Sand Spear's post-attack Slumber.
-fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, a0: &A, a1: &B) {
+fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, atk: usize, a0: &A, a1: &B) {
     use crate::action::AttackerInfo;
     if gs.winner.is_some() {
         return;
@@ -1074,7 +1103,7 @@ fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32) {
 /// its cost, and its policy opts in, negate the caster's spell: move the spell
 /// to the top of the caster's deck and summon a 2/1 for the opponent. Returns
 /// true if the spell was negated.
-fn check_sand_monster<A: Policy, B: Policy>(
+fn check_sand_monster<A: Policy + ?Sized, B: Policy + ?Sized>(
     gs: &mut GameState,
     caster: usize,
     opp: usize,
@@ -1121,7 +1150,7 @@ fn check_sand_monster<A: Policy, B: Policy>(
 /// Dispell interrupt: if the opponent holds Dispell, can pay (3B), and opts in,
 /// negate a Node/Rune/Arena being played. Returns true if negated (caller sends
 /// the permanent card to the graveyard).
-fn check_dispell<A: Policy, B: Policy>(
+fn check_dispell<A: Policy + ?Sized, B: Policy + ?Sized>(
     gs: &mut GameState,
     _caster: usize,
     opp: usize,
@@ -1206,7 +1235,7 @@ use crate::state::{StackItem, StackKind};
 /// Push a card onto the stack as a PlayCard item (cost already paid, card already
 /// removed from its zone by the caller). Then open a response window and, if this
 /// began from an empty stack on the initiator's turn outside combat, resolve.
-fn push_card_and_maybe_resolve<A: Policy, B: Policy>(
+fn push_card_and_maybe_resolve<A: Policy + ?Sized, B: Policy + ?Sized>(
     gs: &mut GameState,
     pidx: usize,
     item: StackItem,
@@ -1226,7 +1255,7 @@ fn push_card_and_maybe_resolve<A: Policy, B: Policy>(
 
 /// Point-check interrupts on the current top spell (Sand Monster / Counterspell).
 /// Returns true if the top was negated and popped.
-fn interrupt_top_spell<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) -> bool {
+fn interrupt_top_spell<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> bool {
     let top = match gs.stack.last() {
         Some(t) if t.is_spell && !t.negated && t.card.is_some() => t.clone(),
         _ => return false,
@@ -1243,7 +1272,7 @@ fn interrupt_top_spell<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B)
 }
 
 /// Open a response window: opponent then initiator may respond until both pass.
-fn open_response_window<A: Policy, B: Policy>(gs: &mut GameState, initiator: usize, a0: &A, a1: &B) {
+fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, initiator: usize, a0: &A, a1: &B) {
     // First, point-check interrupt on the top spell.
     if interrupt_top_spell(gs, a0, a1) {
         if gs.stack.is_empty() {
@@ -1273,7 +1302,7 @@ fn open_response_window<A: Policy, B: Policy>(gs: &mut GameState, initiator: usi
 /// Apply a response action (a Fast/Instant card from hand). Returns true if a
 /// response was actually played. Pushes onto the stack (no auto-resolve; the
 /// window loop manages resolution).
-fn apply_response<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) -> bool {
+fn apply_response<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) -> bool {
     if let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode } = act {
         if hand_idx >= gs.players[pidx].hand.len() {
             return false;
@@ -1322,7 +1351,7 @@ fn speed_code(s: Speed) -> u8 {
 }
 
 /// Resolve the stack LIFO until empty.
-fn resolve_stack<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) {
+fn resolve_stack<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) {
     while let Some(item) = gs.stack.pop() {
         if gs.winner.is_some() {
             break;
@@ -1339,7 +1368,7 @@ fn resolve_stack<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) {
 }
 
 /// Resolve a single stack item (a cast card or an activated ability).
-fn resolve_stack_item<A: Policy, B: Policy>(gs: &mut GameState, item: StackItem, a0: &A, a1: &B) {
+fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, item: StackItem, a0: &A, a1: &B) {
     let pidx = item.controller;
     if item.kind == StackKind::Ability {
         // Fruit / Chromatic Golem tap abilities resolved from the stack.

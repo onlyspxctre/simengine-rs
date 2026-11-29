@@ -9,9 +9,11 @@ pub mod action;
 pub mod engine;
 pub mod agents;
 pub mod linear_agent;
+pub mod mcts_agent;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;
+use crate::mcts_agent::MctsPolicy;
 use crate::engine::{new_game, play_game};
 use crate::state::Flags;
 use rayon::prelude::*;
@@ -96,15 +98,17 @@ fn run_one(
     seed: u64,
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
-    // agent codes: 0 heuristic, 1 linear
-    let h = HeuristicPolicy;
-    let lin = LinearPolicy;
-    match (agent0, agent1) {
-        (1, 1) => play_game(&mut gs, &lin, &lin),
-        (1, _) => play_game(&mut gs, &lin, &h),
-        (_, 1) => play_game(&mut gs, &h, &lin),
-        _ => play_game(&mut gs, &h, &h),
+    // agent codes: 0 heuristic, 1 linear, 2 mcts
+    fn mk(code: u8, seed: u64, seat: u8) -> Box<dyn crate::action::Policy> {
+        match code {
+            1 => Box::new(LinearPolicy),
+            2 => Box::new(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            _ => Box::new(HeuristicPolicy),
+        }
     }
+    let p0 = mk(agent0, seed, 0);
+    let p1 = mk(agent1, seed, 1);
+    play_game(&mut gs, p0.as_ref(), p1.as_ref())
 }
 
 /// Batch entrypoint: run N games across all cores. Each task is a tuple
