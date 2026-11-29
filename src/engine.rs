@@ -793,11 +793,22 @@ fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, a0: &A,
     let def = 1 - atk;
     gs.in_attack_step = true;
 
-    // --- Declare attackers (by uid) ---
+    // --- Declare attackers (by uid), sending only PROFITABLE attackers ---
+    // Mirrors Python's _try_attack_step selectivity: evasive bodies always swing;
+    // otherwise only attack if unblocked damage lands, we trade up, or we can go
+    // wide past their blockers. Defensive/utility bodies are held when we're the
+    // deck under pressure (control / tempo decks don't throw away blockers).
+    let h0 = gs.hardened_amount();
+    let opp_ready_atk: i32 = gs.players[def].board.iter()
+        .filter(|p| !p.is_asleep()).map(|p| (p.current_attack(gs) - h0).max(0)).sum();
+    let be_cautious = gs.players[atk].vitality <= opp_ready_atk + 4;
+    let n_blockers = gs.players[def].board.iter().filter(|p| p.can_block()).count();
+    let n_ready = gs.players[atk].board.iter().filter(|p| p.can_attack() && p.current_attack(gs) > 0).count();
     let ready_uids: Vec<u32> = gs.players[atk]
         .board
         .iter()
         .filter(|p| p.can_attack() && p.current_attack(gs) > 0)
+        .filter(|p| should_send_attacker(gs, atk, def, p, be_cautious, n_blockers, n_ready, h0))
         .map(|p| p.uid)
         .collect();
 
@@ -1394,4 +1405,48 @@ fn resolve_stack_item<A: Policy, B: Policy>(gs: &mut GameState, item: StackItem,
         },
     }
     let _ = (a0, a1);
+}
+
+/// Whether a ready attacker should be sent this combat (tactical selectivity,
+/// shared by all agents; mirrors Python _try_attack_step). `h` is Hardened.
+fn should_send_attacker(
+    gs: &GameState,
+    atk: usize,
+    def: usize,
+    p: &crate::state::Patron,
+    be_cautious: bool,
+    n_blockers: usize,
+    n_ready: usize,
+    h: i32,
+) -> bool {
+    let atkv = p.current_attack(gs);
+    let eff = (atkv - h).max(0);
+    // Evasive bodies always swing (damage gets through or cleaves).
+    if p.has_keyword(Keywords::CLEAVING) || p.has_keyword(Keywords::MENACING) || p.has_keyword(Keywords::FIRST_STRIKE) {
+        return true;
+    }
+    // Zero effective damage and not evasive: pointless.
+    if eff == 0 {
+        return false;
+    }
+    let opp_hp = gs.players[def].vitality;
+    if n_blockers == 0 {
+        // Unblocked. Hold back a needed blocker when we're under pressure and the
+        // swing isn't lethal (control/tempo caution).
+        if be_cautious && p.can_block() && p.vitality >= 3 && opp_hp > atkv {
+            return false;
+        }
+        return true;
+    }
+    // Blockers present: attack if we can go wide past them, if we trade up, or if
+    // no blocker eats us for free.
+    if n_ready > n_blockers {
+        return true;
+    }
+    let free_eater = gs.players[def].board.iter().any(|b| {
+        b.can_block()
+            && (b.current_attack(gs) - h).max(0) >= p.vitality  // kills us
+            && eff < b.vitality // and we don't kill it
+    });
+    !free_eater
 }

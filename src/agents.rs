@@ -154,15 +154,44 @@ fn target_bonus(gs: &GameState, pidx: usize, id: CardId, target_uid: u32) -> f32
 
 fn play_value(gs: &GameState, pidx: usize, id: CardId) -> f32 {
     let d = card_def(id);
-    // Prefer playing the most expensive thing we can (curve out), with a bump
-    // for patrons (board presence) over situational spells.
+    let opp = 1 - pidx;
+    let name = d.name;
+    // Reactive / instant-speed answers: hold them for the opponent's turn unless
+    // there's a reason to use them now. Control decks win by keeping interaction up.
+    let is_reactive = matches!(name,
+        "Mana Shield" | "Beta Defender" | "Mana Slice" | "Flash of Knowledge"
+        | "Banish" | "Dispell" | "Scorn" | "Flurry" | "Alpha Defender" | "Omega Defender");
+    if is_reactive {
+        // Only play proactively if the board demands it (e.g. we're behind on board).
+        let my_board: i32 = gs.players[pidx].board.iter().filter(|p| !p.is_asleep()).count() as i32;
+        let opp_board: i32 = gs.players[opp].board.iter().filter(|p| !p.is_asleep()).count() as i32;
+        if opp_board <= my_board {
+            return -0.5; // hold it
+        }
+    }
+    // Board wipes / sweepers: value by how much enemy board they clear.
+    if matches!(name, "Meteor Shower" | "Eternal Slumber" | "Galactic Collapse") {
+        let opp_awake = gs.players[opp].board.iter().filter(|p| !p.is_asleep()).count() as f32;
+        if opp_awake >= 2.0 {
+            return 8.0 + opp_awake * 2.0;
+        }
+        return -0.5; // don't sweep an empty board
+    }
+    // Card advantage / engines: Spoils, Repress, Thriving, Greedy Goblin draw.
+    if matches!(name, "Spoils of War" | "Repress" | "Thriving Trades") {
+        return 5.0;
+    }
+    // Lifegain / stabilization value more when low.
+    if name == "Fruit of Eternality" {
+        return if gs.players[pidx].vitality <= 24 { 6.0 } else { 4.0 };
+    }
+    // Default: curve out, bump patrons for board presence.
     let base = d.total_cost() as f32;
     let kind_bump = match d.kind {
         Kind::Patron => 2.0,
-        Kind::Weapon => 1.5,
+        Kind::Weapon => 2.5, // weapons (Sand Spear/Kingslayer) are strong tempo/threats
         Kind::Spell => 1.0,
     };
-    // Stat-weight patrons by body size.
     let body = (d.attack as f32) * 0.6 + (d.vitality as f32) * 0.4;
     base + kind_bump + body * 0.3
 }
@@ -170,6 +199,9 @@ fn play_value(gs: &GameState, pidx: usize, id: CardId) -> f32 {
 fn attack_value(gs: &GameState, pidx: usize) -> f32 {
     let opp = 1 - pidx;
     let h = gs.hardened_amount();
+    // Only count attackers we would actually send (profitable ones), so the
+    // agent doesn't value a suicidal all-out swing. Approximate: unblocked or
+    // evasive damage.
     let my_atk: i32 = gs.players[pidx]
         .board
         .iter()
@@ -181,14 +213,22 @@ fn attack_value(gs: &GameState, pidx: usize) -> f32 {
     } else {
         0
     };
-    let pressure = (my_atk + weapon_atk) as f32;
-    let opp_blockers = gs.players[opp].board.iter().filter(|p| p.can_block()).count() as f32;
-    // Attacking is good when we out-pressure their blockers; strongly good if lethal.
-    let lethal = (my_atk + weapon_atk) >= gs.players[opp].vitality;
-    if lethal {
-        return 1000.0;
+    let total = my_atk + weapon_atk;
+    if total >= gs.players[opp].vitality {
+        return 1000.0; // lethal
     }
-    pressure * 1.5 - opp_blockers * 1.0
+    // Under pressure with no evasion, holding back can be better than swinging;
+    // the engine's selectivity handles the actual hold, but we shouldn't over-
+    // value attacking when we're the deck getting raced.
+    let opp_ready_atk: i32 = gs.players[opp].board.iter()
+        .filter(|p| !p.is_asleep()).map(|p| (p.current_attack(gs) - h).max(0)).sum();
+    let be_cautious = gs.players[pidx].vitality <= opp_ready_atk + 4;
+    let opp_blockers = gs.players[opp].board.iter().filter(|p| p.can_block()).count() as f32;
+    let mut v = total as f32 * 1.4 - opp_blockers * 0.8;
+    if be_cautious {
+        v -= 4.0; // prefer developing / holding when being raced
+    }
+    v
 }
 
 /// HeuristicAgent: greedily take the highest-value legal action, pass if nothing
