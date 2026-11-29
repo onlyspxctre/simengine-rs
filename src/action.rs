@@ -1,0 +1,96 @@
+//! Decoupled action model.
+//!
+//! The engine exposes `legal_actions` / `apply_action`; agents only *choose*
+//! among legal actions (a query), never drive the engine imperatively. This
+//! collapses the Python engine's agent-driven turn loop into an engine-driven
+//! loop where the agent is a pure policy `choose(&GameState, &[Action]) -> usize`.
+//!
+//! This is the architecture MCTS needs later (enumerate -> apply -> evaluate),
+//! and it decouples the turn machine from any specific agent.
+
+use crate::types::CardId;
+
+/// A main-phase action a player can take. `Pass` ends the action phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Pass,
+    /// Play a card from hand by hand-index, with an optional target uid and mode.
+    PlayCard {
+        hand_idx: usize,
+        target_uid: u32,
+        target_pidx: i32,
+        target_kind: u8,
+        mode: u8,
+        alt_mode: u8,
+    },
+    /// Enter an attack step with a set of attackers (encoded separately).
+    Attack {
+        attacker_set: u32, // index into a side table of attacker lists
+    },
+    /// Activate a patron's tap ability (mana dorks, Fruit of Eternality).
+    ActivateAbility { patron_uid: u32 },
+}
+
+impl Action {
+    pub fn play(hand_idx: usize) -> Action {
+        Action::PlayCard {
+            hand_idx,
+            target_uid: 0,
+            target_pidx: -1,
+            target_kind: 0,
+            mode: 0,
+            alt_mode: 0,
+        }
+    }
+    pub fn play_target(hand_idx: usize, target_uid: u32) -> Action {
+        Action::PlayCard {
+            hand_idx,
+            target_uid,
+            target_pidx: -1,
+            target_kind: 1,
+            mode: 0,
+            alt_mode: 0,
+        }
+    }
+}
+
+/// Minimal choice points that remain genuine queries (Category A), separate
+/// from the main action loop. Kept small; most are simple yes/no or pick-target.
+#[derive(Clone, Copy, Debug)]
+pub enum Choice {
+    RevealDeathWard { incoming: i32 },
+    Blockers,           // engine will enumerate assignments; agent scores
+    OutriderPay { cost: i32 },
+    // (expanded as cards that need them are ported)
+}
+
+/// The agent policy interface. Decoupled: the engine presents legal actions and
+/// the agent returns the index of the one to take. No engine mutation by the
+/// agent. A separate method handles the small Category-A choices.
+pub trait Policy {
+    /// Pick a main-phase action from the legal set. Return an index into `actions`.
+    fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[Action]) -> usize;
+
+    /// Yes/no: reveal Death Ward against incoming lethal. Default: always.
+    fn reveal_death_ward(&self, _gs: &crate::state::GameState, _pidx: usize, _incoming: i32) -> bool {
+        true
+    }
+
+    /// Scarlet Outrider: pay life for the attack bonus?
+    fn outrider_pay(&self, _gs: &crate::state::GameState, _pidx: usize, _cost: i32) -> bool {
+        false
+    }
+
+    /// Mulligan: return hand indices to toss. Default: keep all.
+    fn mulligan(&self, _gs: &crate::state::GameState, _pidx: usize) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// Discard to hand size: return hand indices to discard.
+    fn discards(&self, _gs: &crate::state::GameState, _pidx: usize, _n: usize) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+/// Which card a deck slot refers to, for deck specs coming from Python.
+pub type DeckSpec = Vec<(CardId, i32)>;

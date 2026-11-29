@@ -4,6 +4,14 @@ pub mod types;
 pub mod registry;
 pub mod registry_data;
 pub mod state;
+pub mod action;
+pub mod engine;
+pub mod agents;
+
+use crate::agents::{HeuristicPolicy, LinearPolicy};
+use crate::engine::{new_game, play_game};
+use crate::state::Flags;
+use rayon::prelude::*;
 
 use crate::registry::card_def;
 use crate::registry_data::REGISTRY;
@@ -46,6 +54,84 @@ fn subtype_str(s: SpellSubtype) -> &'static str {
     }
 }
 
+/// Build a deck spec (Vec<(CardId, count)>) from a Python dict {name: count}.
+fn parse_deck(d: &pyo3::Bound<'_, pyo3::types::PyDict>) -> PyResult<Vec<(CardId, i32)>> {
+    use pyo3::types::PyDictMethods;
+    let mut out = Vec::new();
+    for (k, v) in d.iter() {
+        let name: String = k.extract()?;
+        let cnt: i32 = v.extract()?;
+        match crate::registry::id_by_name(&name) {
+            Some(id) => out.push((id, cnt)),
+            None => {
+                return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                    "unknown card: {name}"
+                )))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_color(s: &str) -> Faction {
+    match s {
+        "Legion" => Faction::Legion,
+        "Ankhena" => Faction::Ankhena,
+        "Arcadia" => Faction::Arcadia,
+        _ => Faction::Neutral,
+    }
+}
+
+fn run_one(
+    deck0: &[(CardId, i32)],
+    color0: Faction,
+    agent0: u8,
+    deck1: &[(CardId, i32)],
+    color1: Faction,
+    agent1: u8,
+    flags: Flags,
+    seed: u64,
+) -> usize {
+    let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
+    // agent codes: 0 heuristic, 1 linear
+    let h = HeuristicPolicy;
+    let lin = LinearPolicy { weights: vec![] };
+    match (agent0, agent1) {
+        (1, 1) => play_game(&mut gs, &lin, &lin),
+        (1, _) => play_game(&mut gs, &lin, &h),
+        (_, 1) => play_game(&mut gs, &h, &lin),
+        _ => play_game(&mut gs, &h, &h),
+    }
+}
+
+/// Batch entrypoint: run N games across all cores. Each task is a tuple
+/// (deck0 dict, color0, agent0, deck1 dict, color1, agent1, seed). flags shared.
+/// Returns a list of winning seat indices (0/1).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn play_batch(
+    py: Python<'_>,
+    deck0: &pyo3::Bound<'_, pyo3::types::PyDict>,
+    color0: &str,
+    agent0: u8,
+    deck1: &pyo3::Bound<'_, pyo3::types::PyDict>,
+    color1: &str,
+    agent1: u8,
+    seeds: Vec<u64>,
+) -> PyResult<Vec<usize>> {
+    let d0 = parse_deck(deck0)?;
+    let d1 = parse_deck(deck1)?;
+    let c0 = parse_color(color0);
+    let c1 = parse_color(color1);
+    let flags = Flags::default();
+    let results = py.detach(|| {
+        seeds
+            .par_iter()
+            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, s))
+            .collect::<Vec<usize>>()
+    });
+    Ok(results)
+}
 /// Parity harness: dump every card's static fields for diffing against cards.py.
 #[pyfunction]
 fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
@@ -72,7 +158,7 @@ fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
         row.set_item("keywords", d.keywords.0)?;
         list.append(row)?;
     }
-    let _ = REGISTRY; // keep import meaningful
+    let _ = REGISTRY;
     Ok(list.into())
 }
 
@@ -80,5 +166,6 @@ fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
 fn sim_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_function(wrap_pyfunction!(dump_cards, m)?)?;
+    m.add_function(wrap_pyfunction!(play_batch, m)?)?;
     Ok(())
 }
