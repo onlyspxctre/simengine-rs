@@ -1,5 +1,7 @@
 # Arcadia dominance audit (Rust vs Python)
 
+**Follow-up:** The [v11 Linear replay audit and production rerun](ARCADIA_LINEAR_MATCHUPS.md#after-the-production-rule-fix) found and fixed missing Alpha Defender timing and exile restrictions and a missing Repress exile cost. Linear Arcadia fell from 88.2% to 64.1% overall, with the Legion matchups close to even. The historical agent-only diagnosis below does not explain the results.
+
 ## The discrepancy (confirmed current)
 - Python engine + Python Linear self-play: Control Arcadia 43.6% (WORST deck).
 - Rust engine + Rust Linear self-play: Control Arcadia ~90% (BEST deck).
