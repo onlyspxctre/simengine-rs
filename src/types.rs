@@ -18,6 +18,7 @@ impl Keywords {
     pub const SPELLGUARD: u16 = 1 << 7;
     pub const EVANESCENT: u16 = 1 << 8;
     pub const ENRAGE: u16 = 1 << 9;
+    pub const WITHER: u16 = 1 << 10;
 
     pub fn has(self, flag: u16) -> bool {
         self.0 & flag != 0

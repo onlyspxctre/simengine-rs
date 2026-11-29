@@ -1,0 +1,345 @@
+//! Mutable game state: players, board entities, stack, and the turn machine.
+//!
+//! Faithful port of the Python engine's runtime structures. Card *behavior*
+//! lives behind the `Card` trait (see `card.rs`); this module is the state the
+//! hooks operate over and the turn/combat/stack driver.
+
+use crate::registry::card_def;
+use crate::types::*;
+
+/// A card instance in a hand / deck / graveyard / exile zone.
+#[derive(Clone)]
+pub struct CardInst {
+    pub uid: u32,
+    pub id: CardId,
+    pub owner: usize,
+    pub wither_penalty: i32,
+}
+
+impl CardInst {
+    pub fn def(&self) -> &'static CardDef {
+        card_def(self.id)
+    }
+    pub fn name(&self) -> &'static str {
+        self.def().name
+    }
+}
+
+/// A patron on the board.
+#[derive(Clone)]
+pub struct Patron {
+    pub uid: u32,
+    pub id: CardId,
+    pub owner: usize,
+    pub controller: usize,
+    pub base_attack: i32,
+    pub max_vitality: i32,
+    pub vitality: i32,
+    pub plus_counters: i32,
+    pub shackle_counters: i32,
+    pub slumber_counters: i32,
+    pub summoning_sick: bool,
+    pub tapped: bool,
+    pub attacked_this_turn: i32,
+    pub temp_keywords: u16,
+}
+
+impl Patron {
+    pub fn def(&self) -> &'static CardDef {
+        card_def(self.id)
+    }
+    pub fn name(&self) -> &'static str {
+        self.def().name
+    }
+    pub fn is_asleep(&self) -> bool {
+        self.slumber_counters > 0
+    }
+
+    pub fn current_attack(&self, gs: &GameState) -> i32 {
+        // Omega Defender: attack = spells in controller's graveyard + counters.
+        if self.name() == "Omega Defender" {
+            let spells = gs.players[self.controller]
+                .graveyard
+                .iter()
+                .filter(|c| card_def(c.id).kind == Kind::Spell)
+                .count() as i32;
+            return (spells + self.plus_counters).max(0);
+        }
+        (self.base_attack + self.plus_counters).max(0)
+    }
+
+    pub fn has_keyword(&self, flag: u16) -> bool {
+        if self.is_asleep() {
+            return false;
+        }
+        if self.def().keywords.has(flag) || (self.temp_keywords & flag != 0) {
+            return true;
+        }
+        // Wartorn Barbarian keyword ladder from +1/+1 counters.
+        if self.name() == "Wartorn Barbarian" {
+            if flag == Keywords::HASTE && self.plus_counters >= 1 {
+                return true;
+            }
+            if flag == Keywords::CLEAVING && self.plus_counters >= 2 {
+                return true;
+            }
+            if flag == Keywords::VINDICATOR && self.plus_counters >= 3 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn is_damaged(&self) -> bool {
+        !self.is_asleep() && self.vitality < self.max_vitality
+    }
+
+    pub fn can_attack(&self) -> bool {
+        if self.is_asleep() || self.tapped {
+            return false;
+        }
+        if self.summoning_sick && !self.has_keyword(Keywords::HASTE) {
+            return false;
+        }
+        self.attacked_this_turn < 1
+    }
+
+    pub fn can_block(&self) -> bool {
+        if self.is_asleep() {
+            return false;
+        }
+        !self.has_keyword(Keywords::CANT_BLOCK)
+    }
+
+    pub fn can_be_forced_to_block(&self) -> bool {
+        !self.is_asleep()
+    }
+
+    pub fn can_be_targeted_by_spell(&self, allow_sleeping: bool) -> bool {
+        if self.is_asleep() && !allow_sleeping {
+            return false;
+        }
+        !self.has_keyword(Keywords::SPELLGUARD)
+    }
+}
+
+#[derive(Clone)]
+pub struct Weapon {
+    pub uid: u32,
+    pub id: CardId,
+    pub owner: usize,
+    pub attack: i32,
+    pub durability: i32,
+    pub wither_penalty: i32,
+}
+impl Weapon {
+    pub fn def(&self) -> &'static CardDef {
+        card_def(self.id)
+    }
+    pub fn name(&self) -> &'static str {
+        self.def().name
+    }
+    pub fn has_keyword(&self, flag: u16) -> bool {
+        self.def().keywords.has(flag)
+    }
+}
+
+#[derive(Clone)]
+pub struct Permanent {
+    pub uid: u32,
+    pub id: CardId,
+    pub owner: usize,
+    pub duration: i32, // -1 = no duration
+}
+impl Permanent {
+    pub fn name(&self) -> &'static str {
+        card_def(self.id).name
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Player {
+    pub idx: usize,
+    pub color: Faction,
+    pub vitality: i32,
+    pub main_deck: Vec<CardInst>,
+    pub source_deck_remaining: i32,
+    pub sources_total: i32,
+    pub sources_tapped: i32,
+    pub floating_colored: i32,
+    pub floating_neutral: i32,
+    pub hand: Vec<CardInst>,
+    pub graveyard: Vec<CardInst>,
+    pub exile: Vec<CardInst>,
+    pub playable_exile: Vec<(CardInst, i32)>,
+    pub board: Vec<Patron>,
+    pub weapon: Option<Weapon>,
+    pub hero_tapped: bool,
+    pub hero_attacks_this_turn: i32,
+    pub nodes: Vec<Permanent>,
+    pub runes: Vec<Permanent>,
+    pub skip_next_draw: bool,
+}
+
+impl Default for Faction {
+    fn default() -> Self {
+        Faction::Neutral
+    }
+}
+
+impl Player {
+    pub fn untapped_sources(&self) -> i32 {
+        (self.sources_total - self.sources_tapped).max(0)
+    }
+    pub fn available_colored_mana(&self) -> i32 {
+        self.untapped_sources() + self.floating_colored
+    }
+    pub fn available_total_mana(&self) -> i32 {
+        self.untapped_sources() + self.floating_colored + self.floating_neutral
+    }
+}
+
+/// Rule flags (the versioned balance knobs). Defaults = v10/v11 canonical.
+#[derive(Clone, Copy)]
+pub struct Flags {
+    pub godrays_hardened: i32,
+    pub time_passage_dmg: i32,
+    pub meteor_shower_dmg: i32,
+    pub axe_self_dmg: i32,
+    pub junk_golem_gy_cost: i32,
+    pub hero_heal_cap: i32,
+    pub outrider_cost_is_drawn: bool,
+    pub time_passage_min_deck: i32,
+    pub destroyer_mills_10: bool,
+    pub eclipse_grants_haste: bool,
+    pub entropic_reversal_exiles: bool,
+    pub p2_prismatic_crystal: bool,
+    pub counterspell_enabled: bool,
+    pub sentinel_targets_sleeping: bool,
+    pub vanguard_enrage_vindicator: bool,
+    pub outrider_bonus_cleaving: bool,
+    // sand_monster_return_mode / eternal_slumber_mode / flash_of_knowledge_mode
+    // are string enums in Python; encode as small ints.
+    pub sand_monster_return_mode: u8, // 0 hand_slow_0, 1 deck_top_0, 2 deck_top_normal
+    pub eternal_slumber_mode: u8,     // 0 opp_only, 1 all
+    pub flash_of_knowledge_mode: u8,  // 0 interrupt_1, 1 opp_turn_2
+}
+
+impl Default for Flags {
+    fn default() -> Self {
+        // v11 canonical (same as v10 defaults).
+        Flags {
+            godrays_hardened: 2,
+            time_passage_dmg: 3,
+            meteor_shower_dmg: 5,
+            axe_self_dmg: 2,
+            junk_golem_gy_cost: 5,
+            hero_heal_cap: 30,
+            outrider_cost_is_drawn: true,
+            time_passage_min_deck: 2,
+            destroyer_mills_10: true,
+            eclipse_grants_haste: true,
+            entropic_reversal_exiles: true,
+            p2_prismatic_crystal: true,
+            counterspell_enabled: false,
+            sentinel_targets_sleeping: false,
+            vanguard_enrage_vindicator: false,
+            outrider_bonus_cleaving: false,
+            sand_monster_return_mode: 2,
+            eternal_slumber_mode: 0,
+            flash_of_knowledge_mode: 0,
+        }
+    }
+}
+
+/// Simple deterministic RNG matching usage pattern (shuffle, choices).
+/// NOTE: Python uses random.Random(seed); exact sequence parity requires the
+/// same algorithm. We do NOT try to match Python's Mersenne Twister bit-for-bit;
+/// parity is established statistically over many seeds, not per-seed. See
+/// PARITY.md. This is a SplitMix64-based PRNG, fast and good enough for sim.
+#[derive(Clone)]
+pub struct Rng {
+    state: u64,
+}
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng {
+            state: seed.wrapping_add(0x9E3779B97F4A7C15),
+        }
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        let mut z = self.state;
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        z ^= z >> 30;
+        z = z.wrapping_mul(0xBF58476D1CE4E5B9);
+        z ^= z >> 27;
+        z = z.wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        // Fisher-Yates.
+        let n = v.len();
+        for i in (1..n).rev() {
+            let j = self.below(i + 1);
+            v.swap(i, j);
+        }
+    }
+}
+
+pub struct GameState {
+    pub players: [Player; 2],
+    pub flags: Flags,
+    pub rng: Rng,
+    pub next_uid: u32,
+    pub active_player: usize,
+    pub turn_number: i32,
+    pub in_attack_step: bool,
+    pub winner: Option<usize>,
+    pub arena: Option<Permanent>,
+    pub grim_reaper_bonus: i32,
+    pub skip_opponent_turn_owner: Option<usize>,
+    // stat counters kept minimal for parity on outcomes
+}
+
+impl GameState {
+    pub fn new_uid(&mut self) -> u32 {
+        let u = self.next_uid;
+        self.next_uid += 1;
+        u
+    }
+
+    pub fn hardened_amount(&self) -> i32 {
+        // Godrays node (either player) grants Hardened(X) to everything.
+        let gr = self.players[0]
+            .nodes
+            .iter()
+            .chain(self.players[1].nodes.iter())
+            .any(|n| n.name() == "The Godrays");
+        if gr {
+            self.flags.godrays_hardened
+        } else {
+            0
+        }
+    }
+
+    pub fn has_timeline_remnant(&self, pidx: usize) -> bool {
+        self.players[pidx]
+            .board
+            .iter()
+            .any(|p| p.name() == "Timeline Remnant" && !p.is_asleep())
+    }
+
+    pub fn find_patron(&self, uid: u32) -> Option<(usize, usize)> {
+        for pidx in 0..2 {
+            if let Some(i) = self.players[pidx].board.iter().position(|p| p.uid == uid) {
+                return Some((pidx, i));
+            }
+        }
+        None
+    }
+}
+
+// Turn machine, combat, stack, and spell resolution are implemented in engine.rs.
