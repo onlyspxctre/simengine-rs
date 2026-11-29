@@ -60,7 +60,7 @@ impl WideFlatMcPolicy {
 
     fn evaluate(&self, gs: &GameState, pidx: usize, action: Action, rollouts: u32, rng: &mut Rng) -> f32 {
         let h = HeuristicPolicy;
-        let lin = crate::linear_agent::LinearPolicy;
+        let lin = crate::linear_agent::LinearPolicy::default();
         let mut wins = 0u32;
         for _ in 0..rollouts {
             let mut sim = gs.clone();

@@ -54,7 +54,7 @@ impl FastFlatMcPolicy {
 
     fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, rng: &mut Rng) -> f32 {
         let h = HeuristicPolicy;
-        let lin = crate::linear_agent::LinearPolicy;
+        let lin = crate::linear_agent::LinearPolicy::default();
         let mut wins = 0u32;
         for _ in 0..self.rollouts {
             let mut sim = gs.clone();

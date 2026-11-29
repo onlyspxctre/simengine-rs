@@ -318,6 +318,44 @@ pub fn play_game<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0:
     gs.winner.unwrap()
 }
 
+/// Play a game, snapshotting player-0's feature vector after the action phase of
+/// each turn in `sample_turns`. Returns (snapshots, p0_won). Used for refitting
+/// linear weights on Rust self-play.
+pub fn play_game_collecting<A: Policy + ?Sized, B: Policy + ?Sized>(
+    gs: &mut GameState,
+    a0: &A,
+    a1: &B,
+    sample_turns: &[i32],
+) -> (Vec<[f32; 21]>, bool) {
+    setup_mulligan(gs, a0, a1);
+    gs.active_player = 0;
+    let mut snaps: Vec<[f32; 21]> = Vec::new();
+    while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
+        gs.turn_number += 1;
+        let pidx = gs.active_player;
+        draw_phase(gs, pidx);
+        if gs.winner.is_some() {
+            break;
+        }
+        action_phase(gs, pidx, a0, a1);
+        if sample_turns.contains(&gs.turn_number) {
+            snaps.push(crate::linear_agent::extract_features(gs, 0));
+        }
+        if gs.winner.is_some() {
+            break;
+        }
+        end_phase(gs, pidx, a0, a1);
+        if gs.skip_opponent_turn_owner == Some(pidx) {
+            gs.skip_opponent_turn_owner = None;
+            gs.active_player = pidx;
+        } else {
+            gs.active_player = 1 - pidx;
+        }
+    }
+    finalize(gs);
+    (snaps, gs.winner == Some(0))
+}
+
 /// Finish a game already in progress (used by MCTS rollouts). The active player
 /// finishes their current action phase, then normal turns continue to the end.
 pub fn play_out<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> usize {

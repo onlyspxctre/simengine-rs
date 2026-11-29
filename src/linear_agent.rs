@@ -90,20 +90,28 @@ pub fn extract_features(gs: &GameState, pidx: usize) -> [f32; 21] {
     ]
 }
 
-fn score(gs: &GameState, pidx: usize) -> f32 {
+fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
     extract_features(gs, pidx)
         .iter()
-        .zip(WEIGHTS.iter())
-        .map(|(f, w)| f * w)
+        .zip(w.iter())
+        .map(|(f, wi)| f * wi)
         .sum()
 }
 
-pub struct LinearPolicy;
+pub struct LinearPolicy {
+    pub weights: [f32; 21],
+}
+
+impl Default for LinearPolicy {
+    fn default() -> Self {
+        LinearPolicy { weights: WEIGHTS }
+    }
+}
 
 impl Policy for LinearPolicy {
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         // Value of passing (the current state) as the baseline.
-        let base = score(gs, pidx);
+        let base = score_with(&self.weights, gs, pidx);
         let mut best_i = 0usize;
         let mut best_v = base;
         for (i, act) in actions.iter().enumerate() {
@@ -113,7 +121,7 @@ impl Policy for LinearPolicy {
             // One-step lookahead: clone, apply, score the resulting state.
             let mut sim = gs.clone();
             apply_action_eval(&mut sim, pidx, *act);
-            let v = score(&sim, pidx);
+            let v = score_with(&self.weights, &sim, pidx);
             if v > best_v {
                 best_v = v;
                 best_i = i;

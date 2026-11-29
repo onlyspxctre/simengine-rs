@@ -83,3 +83,34 @@ strong play (it mattered for weak play). Conclusion is now airtight on the Rust
 side: Arcadia's strong-play dominance is version-, card-change-, and rule-flag-
 independent, and not a card-implementation bug. It is a property of the Rust
 agent over-piloting control, period.
+
+## Refit experiment (Rust-native weights) — REFUTES the weight hypothesis
+Refit 21-feature logistic weights on Rust HEURISTIC self-play (16.5k samples,
+69.7% train acc). Weights changed drastically vs Python-v9 (deck_d -0.23->+0.75,
+opp_kw -0.16->+0.60, opp_nodes -0.24->+0.66, my_nodes -0.33->-0.78, etc.).
+
+Linear self-play matrix, old vs refit weights vs Python:
+| deck            | Rust-oldW | Rust-refitW | Python |
+|-----------------|-----------|-------------|--------|
+| Midrange Ankhena| 32.9%     | 28.7%       | 49.4%  |
+| Enrage Legion   | 38.5%     | 40.9%       | 60.3%  |
+| Control Arcadia | 90.1%     | 89.4%       | 43.6%  |
+| Aggro Legion    | 39.0%     | 41.2%       | 53.9%  |
+spread: old 57.2 | refit 60.7 | python 16.7
+
+=> Arcadia stays ~89% even with NATIVE Rust weights. Refitting does NOT move the
+   matrix toward Python. The weight transplant was NOT the cause.
+
+## Hypotheses now eliminated for Arcadia's Rust dominance
+- NOT the weights (native refit reproduces it).
+- NOT the v11 cards (v9/v10 reproduce it).
+- NOT the rule flags (faithful flags reproduce it).
+- NOT a card-implementation bug (tex audit clean).
+
+Remaining candidates: (a) Rust ENGINE rules differ from Python in a shared
+mechanic Arcadia exploits, or (b) Rust AGENT ARCHITECTURE (decoupled one-step
+lookahead over the control-tuned heuristic's candidate generation) has a
+structural pro-control lean upstream of the eval weights. All four Rust agents
+(Linear/MCTS/FlatMC/Wide) share that candidate-generation DNA and all favor
+Arcadia; Python's imperative agent does not. Evidence leans toward (b):
+a structural agent/candidate-generation lean, not evaluation calibration.

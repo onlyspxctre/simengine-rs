@@ -223,14 +223,18 @@ fn run_one(
     agent1: u8,
     flags: Flags,
     overrides: &std::collections::HashMap<CardId, crate::state::CardOverride>,
+    lin_w: Option<[f32; 21]>,
     seed: u64,
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
     gs.overrides = overrides.clone();
-    // agent codes: 0 heuristic, 1 linear, 2 mcts
-    fn mk(code: u8, seed: u64, seat: u8) -> Box<dyn crate::action::Policy> {
+    // agent codes: 0 heuristic, 1 linear (optional custom weights), 2 mcts, ...
+    let mk = |code: u8, seed: u64, seat: u8| -> Box<dyn crate::action::Policy> {
         match code {
-            1 => Box::new(LinearPolicy),
+            1 => Box::new(match lin_w {
+                Some(w) => LinearPolicy { weights: w },
+                None => LinearPolicy::default(),
+            }),
             2 => Box::new(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             3 => Box::new(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             4 => Box::new(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
@@ -238,7 +242,7 @@ fn run_one(
             6 => Box::new(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             _ => Box::new(HeuristicPolicy),
         }
-    }
+    };
     let p0 = mk(agent0, seed, 0);
     let p1 = mk(agent1, seed, 1);
     play_game(&mut gs, p0.as_ref(), p1.as_ref())
@@ -248,7 +252,7 @@ fn run_one(
 /// (deck0 dict, color0, agent0, deck1 dict, color1, agent1, seed). flags shared.
 /// Returns a list of winning seat indices (0/1).
 #[pyfunction]
-#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None, overrides=None))]
+#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None, overrides=None, linear_weights=None))]
 #[allow(clippy::too_many_arguments)]
 fn play_batch(
     py: Python<'_>,
@@ -261,6 +265,7 @@ fn play_batch(
     seeds: Vec<u64>,
     flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
     overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+    linear_weights: Option<Vec<f32>>,
 ) -> PyResult<Vec<usize>> {
     let d0 = parse_deck(deck0)?;
     let d1 = parse_deck(deck1)?;
@@ -268,10 +273,18 @@ fn play_batch(
     let c1 = parse_color(color1);
     let flags = flags_from_dict(flags);
     let ovr = overrides_from_dict(overrides)?;
+    let lin_w: Option<[f32; 21]> = match linear_weights {
+        Some(v) if v.len() == 21 => {
+            let mut a = [0.0f32; 21];
+            a.copy_from_slice(&v);
+            Some(a)
+        }
+        _ => None,
+    };
     let results = py.detach(|| {
         seeds
             .par_iter()
-            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, &ovr, s))
+            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, &ovr, lin_w, s))
             .collect::<Vec<usize>>()
     });
     Ok(results)
@@ -306,10 +319,74 @@ fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
     Ok(list.into())
 }
 
+/// Collect (features, label) training samples from self-play games under the
+/// given agent (default heuristic=0). Plays all ordered deck pairings, sampling
+/// player-0 features at the given turns. Returns (list_of_21f_lists, list_of_0/1).
+#[pyfunction]
+#[pyo3(signature = (decks, n_games, agent=0, sample_turns=vec![4,8,12,16,20,26], flags=None, overrides=None))]
+#[allow(clippy::too_many_arguments)]
+fn collect_features(
+    py: Python<'_>,
+    decks: &pyo3::Bound<'_, pyo3::types::PyList>,
+    n_games: usize,
+    agent: u8,
+    sample_turns: Vec<i32>,
+    flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+    overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<(Vec<Vec<f32>>, Vec<u8>)> {
+    use pyo3::types::{PyAnyMethods, PyListMethods};
+    // decks: list of (deck_dict, color_str) tuples
+    let mut specs: Vec<(Vec<(CardId, i32)>, Faction)> = Vec::new();
+    for item in decks.iter() {
+        let tup: (pyo3::Bound<'_, pyo3::types::PyDict>, String) = item.extract()?;
+        specs.push((parse_deck(&tup.0)?, parse_color(&tup.1)));
+    }
+    let fl = flags_from_dict(flags);
+    let ovr = overrides_from_dict(overrides)?;
+    let nd = specs.len();
+    let turns = sample_turns;
+
+    let tasks: Vec<(usize, usize, u64)> = (0..n_games)
+        .map(|g| {
+            let i = (g / nd) % nd;
+            let mut j = g % nd;
+            if i == j { j = (j + 1) % nd; }
+            (i, j, g as u64 + 1)
+        })
+        .collect();
+
+    let results: Vec<(Vec<[f32; 21]>, bool)> = py.detach(|| {
+        tasks
+            .par_iter()
+            .map(|&(i, j, seed)| {
+                let (d0, c0) = &specs[i];
+                let (d1, c1) = &specs[j];
+                let mut gs = crate::engine::new_game(d0, *c0, d1, *c1, fl, seed);
+                gs.overrides = ovr.clone();
+                let h = HeuristicPolicy;
+                // agent only affects piloting; for data collection default heuristic
+                let _ = agent;
+                crate::engine::play_game_collecting(&mut gs, &h, &h, &turns)
+            })
+            .collect()
+    });
+
+    let mut feats: Vec<Vec<f32>> = Vec::new();
+    let mut labels: Vec<u8> = Vec::new();
+    for (snaps, p0_won) in results {
+        for s in snaps {
+            feats.push(s.to_vec());
+            labels.push(if p0_won { 1 } else { 0 });
+        }
+    }
+    Ok((feats, labels))
+}
+
 #[pymodule]
 fn sim_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_function(wrap_pyfunction!(dump_cards, m)?)?;
     m.add_function(wrap_pyfunction!(play_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_features, m)?)?;
     Ok(())
 }
