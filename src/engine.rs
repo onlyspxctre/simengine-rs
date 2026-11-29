@@ -4,7 +4,7 @@
 //! asks the Policy to pick one. Card behavior is dispatched through the registry
 //! hooks (trait-based), never by name-matching in the control flow.
 
-use crate::action::{Action, Policy};
+use crate::action::{Action, AttackerInfo, ExileCost, Policy};
 use crate::registry::{card_def, card_hooks, TargetInfo};
 use crate::state::*;
 use crate::types::*;
@@ -605,6 +605,89 @@ fn end_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: u
     }
 }
 
+/// Add one action per legal choice of card to exile for a cast.
+fn exile_cast_actions(gs: &GameState, pidx: usize, hand_idx: usize, out: &mut Vec<Action>) {
+    let p = &gs.players[pidx];
+    for (i, card) in p.hand.iter().enumerate() {
+        if i != hand_idx {
+            out.push(Action::play_with_cost(hand_idx, Some(ExileCost::Hand(card.uid))));
+        }
+    }
+    if p.hand[hand_idx].name() != "Alpha Defender" {
+        return;
+    }
+    let board_uids = p.board.iter().filter(|pt| !pt.def().immune_exile_obliterate).map(|pt| pt.uid)
+        .chain(p.weapon.iter().map(|w| w.uid))
+        .chain(p.nodes.iter().chain(&p.runes).map(|pm| pm.uid))
+        .chain(gs.arena.iter().filter(|a| a.owner == pidx).map(|a| a.uid));
+    out.extend(board_uids.map(|uid| Action::play_with_cost(hand_idx, Some(ExileCost::Board(uid)))));
+}
+
+/// Pay a board exile cost. A patron's controller can pay with it, but the
+/// exiled card goes to its owner. A token leaves play without becoming a card.
+fn exile_from_board(gs: &mut GameState, pidx: usize, uid: u32) -> bool {
+    let p = &mut gs.players[pidx];
+    let (id, owner, wither_penalty) = if let Some(i) = p.board.iter().position(|pt| pt.uid == uid) {
+        if p.board[i].def().immune_exile_obliterate {
+            return false;
+        }
+        let pt = p.board.remove(i);
+        (pt.id, pt.owner, 0)
+    } else if p.weapon.as_ref().is_some_and(|w| w.uid == uid) {
+        let w = p.weapon.take().unwrap();
+        (w.id, w.owner, w.wither_penalty)
+    } else {
+        let perm = if let Some(i) = p.nodes.iter().position(|n| n.uid == uid) {
+            p.nodes.remove(i)
+        } else if let Some(i) = p.runes.iter().position(|r| r.uid == uid) {
+            p.runes.remove(i)
+        } else if gs.arena.as_ref().is_some_and(|a| a.uid == uid && a.owner == pidx) {
+            gs.arena.take().unwrap()
+        } else {
+            return false;
+        };
+        (perm.id, perm.owner, 0)
+    };
+    if !card_def(id).is_token {
+        gs.move_to_exile(owner, CardInst { uid, id, owner, wither_penalty });
+    }
+    true
+}
+
+/// Validate and pay at cast time, in both the main and response paths. A
+/// failed cast leaves mana and zones unchanged; a countered cast keeps its costs paid.
+fn pay_card_cast(
+    gs: &mut GameState, pidx: usize, mut hand_idx: usize, exile: Option<ExileCost>, gray_bonus: i32,
+) -> Option<CardInst> {
+    let c = gs.players[pidx].hand.get(hand_idx)?;
+    let (col, gray) = gs.card_cost(pidx, c.id);
+    let gray = gray + gray_bonus;
+    if !gs.can_pay(pidx, col, gray) {
+        return None;
+    }
+    match (c.name(), exile) {
+        ("Repress", Some(ExileCost::Hand(_))) => {}
+        ("Alpha Defender", Some(_)) if gs.in_attack_step => {}
+        ("Repress" | "Alpha Defender", _) | (_, Some(_)) => return None,
+        (_, None) => {}
+    }
+    match exile {
+        Some(ExileCost::Hand(uid)) => {
+            let i = gs.players[pidx].hand.iter().enumerate()
+                .position(|(i, c)| i != hand_idx && c.uid == uid)?;
+            let cost = gs.players[pidx].hand.remove(i);
+            if !cost.def().is_token {
+                gs.move_to_exile(cost.owner, cost);
+            }
+            hand_idx -= usize::from(i < hand_idx);
+        }
+        Some(ExileCost::Board(uid)) if !exile_from_board(gs, pidx, uid) => return None,
+        _ => {}
+    }
+    gs.pay_cost(pidx, col, gray);
+    Some(gs.players[pidx].hand.remove(hand_idx))
+}
+
 /// Enumerate legal main-phase actions (Pass is always index 0).
 pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     let mut out = vec![Action::Pass];
@@ -612,11 +695,14 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     let opp = 1 - pidx;
     for (i, c) in p.hand.iter().enumerate() {
         let d = card_def(c.id);
+        if d.name == "Alpha Defender" {
+            continue; // Attack-step only; see combat_window.
+        }
         // Displaced Warrior: alt-cast for 1Y + Slumber(3) is always offered when
         // affordable, in addition to the normal 4-cost summon.
         if d.name == "Displaced Warrior" {
             if gs.can_pay(pidx, 1, 0) {
-                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 1 });
+                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 1, exile: None });
             }
             let (col, gray) = gs.card_cost(pidx, c.id);
             if gs.can_pay(pidx, col, gray) {
@@ -628,9 +714,13 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
         if !gs.can_pay(pidx, col, gray) {
             continue;
         }
+        if d.name == "Repress" {
+            exile_cast_actions(gs, pidx, i, &mut out);
+            continue;
+        }
         // Greedy Goblin Greed(1): pay +1 gray to also draw a card.
         if d.name == "Greedy Goblin" && gs.can_pay(pidx, col, gray + 1) {
-            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 2 });
+            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 2, exile: None });
         }
         // Targeted removal/damage spells: emit one action per legal enemy target.
         let needs_enemy_target = matches!(
@@ -647,7 +737,7 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
                     }
                     if d.name == "Time Passage" {
                         // damage a patron: mode=1, kind=1
-                        out.push(Action::PlayCard { hand_idx: i, target_uid: et.uid, target_pidx: opp as i32, target_kind: 1, mode: 1, alt_mode: 0 });
+                        out.push(Action::PlayCard { hand_idx: i, target_uid: et.uid, target_pidx: opp as i32, target_kind: 1, mode: 1, alt_mode: 0, exile: None });
                     } else {
                         out.push(Action::play_target(i, et.uid));
                     }
@@ -656,7 +746,7 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
             }
             if d.name == "Time Passage" {
                 // heal fallback: mode=0
-                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 0 });
+                out.push(Action::play(i));
             }
             let _ = any;
         } else if needs_friendly_target {
@@ -709,32 +799,26 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
 pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) {
     match act {
         Action::Pass => {}
-        Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode } => {
-            if hand_idx >= gs.players[pidx].hand.len() {
-                return;
-            }
-            let c = gs.players[pidx].hand[hand_idx].clone();
-            let d = card_def(c.id);
+        Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } => {
+            let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return };
+            let d = c.def();
             // Displaced Warrior alt-cast: 1Y, summon asleep with Slumber(3).
             if d.name == "Displaced Warrior" && alt_mode == 1 {
-                if !gs.can_pay(pidx, 1, 0) {
+                if exile.is_some() || !gs.can_pay(pidx, 1, 0) {
                     return;
                 }
                 gs.pay_cost(pidx, 1, 0);
-                gs.players[pidx].hand.remove(hand_idx);
-                let uid = gs.summon_patron(pidx, c.id);
+                let card = gs.players[pidx].hand.remove(hand_idx);
+                let uid = gs.summon_patron(pidx, card.id);
                 gs.grant_slumber(pidx, uid, 3);
                 return;
             }
-            let (col, gray) = gs.card_cost(pidx, c.id);
-            // Greedy Goblin Greed: pay +1 gray, draw a card after summon.
-            let greed = d.name == "Greedy Goblin" && alt_mode == 2;
-            let pay_gray = if greed { gray + 1 } else { gray };
-            if !gs.can_pay(pidx, col, pay_gray) {
+            if d.name == "Alpha Defender" && !can_play_alpha(gs, pidx, c.id) {
                 return;
             }
-            gs.pay_cost(pidx, col, pay_gray);
-            let card = gs.players[pidx].hand.remove(hand_idx);
+            // Greedy Goblin Greed: pay +1 gray and draw a card.
+            let greed = d.name == "Greedy Goblin" && alt_mode == 2;
+            let Some(card) = pay_card_cast(gs, pidx, hand_idx, exile, i32::from(greed)) else { return };
             // Corrupt-cast trigger (Manaborn Centipede) fires on cast, before resolve.
             if d.kind == Kind::Spell && d.spell_subtype == SpellSubtype::None && d.card_type.contains("Corrupt") {
                 for pt in gs.players[pidx].board.iter_mut() {
@@ -743,7 +827,7 @@ pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, 
                     }
                 }
             }
-            // Everything goes on the stack. Greed draw happens on cast (mana ability-like).
+            // Greed's draw happens at cast time, before the patron resolves.
             if greed {
                 gs.draw_card(pidx);
             }
@@ -774,15 +858,19 @@ pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, 
                 mode,
                 alt_mode,
             };
-            // Open a window (so opponent may respond / interrupt), then resolve if
-            // we started from an empty stack outside combat.
-            push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
+            if d.name == "Alpha Defender" {
+                // This Instant patron enters before block assignment, not during
+                // combat damage when the pending Fast plays resolve.
+                resolve_stack_item(gs, item, a0, a1);
+            } else {
+                push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
+            }
         }
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
         }
         Action::HeroAttackPatron { target_uid } => {
-            hero_attack_patron(gs, pidx, target_uid);
+            hero_attack_patron(gs, pidx, target_uid, a0, a1);
         }
         Action::ActivateAbility { patron_uid } => {
             activate_ability(gs, pidx, patron_uid);
@@ -792,7 +880,9 @@ pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, 
 
 /// Hero solo-attacks an enemy patron via a Vindicator weapon (Sand Spear).
 /// First Strike / Slumber-on-hit (Sand Spear) apply. Spends 1 durability.
-fn hero_attack_patron(gs: &mut GameState, atk: usize, target_uid: u32) {
+fn hero_attack_patron<A: Policy + ?Sized, B: Policy + ?Sized>(
+    gs: &mut GameState, atk: usize, target_uid: u32, a0: &A, a1: &B,
+) {
     if gs.winner.is_some() || gs.players[atk].weapon.is_none() || gs.players[atk].hero_attacks_this_turn != 0 {
         return;
     }
@@ -801,13 +891,24 @@ fn hero_attack_patron(gs: &mut GameState, atk: usize, target_uid: u32) {
         Some(x) if x.0 == def => x,
         _ => return,
     };
-    let (w_atk, w_fs, is_sand_spear, w_name) = {
-        let w = gs.players[atk].weapon.as_ref().unwrap();
-        (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.name() == "Sand Spear", w.name())
-    };
-    let _ = w_name;
+    let w = gs.players[atk].weapon.as_ref().unwrap();
+    let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.name() == "Sand Spear");
+    let info = AttackerInfo { uid: 0, is_hero: true, attack: w_atk, keywords: w.def().keywords.0, vitality: 0 };
     gs.players[atk].hero_attacks_this_turn += 1;
     gs.in_attack_step = true;
+    // The solo action already chose its Vindicator blocker. A response can
+    // remove that blocker, but cannot add another one to this attack.
+    combat_window(gs, atk, &[info], false, a0, a1);
+    if gs.players[atk].weapon.is_none() || gs.winner.is_some() {
+        gs.in_attack_step = false;
+        return;
+    }
+    if gs.find_patron(target_uid).is_none() {
+        gs.apply_hero_damage(def, w_atk);
+        spend_weapon_durability(gs, atk);
+        gs.in_attack_step = false;
+        return;
+    }
     let blk_dmg = gs.find_patron(target_uid).map(|(p, i)| gs.players[p].board[i].current_attack(gs)).unwrap_or(0);
     if w_fs {
         combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false);
@@ -865,13 +966,69 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
     }
 }
 
+fn can_play_alpha(gs: &GameState, pidx: usize, id: CardId) -> bool {
+    if !gs.in_attack_step || gs.has_timeline_remnant(1 - pidx) {
+        return false;
+    }
+    // Shifting Entropy modifies spells, not this patron. Alpha specifically
+    // requires an Instant play, not a Fast play queued for combat damage.
+    gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| speed_code(card_def(id).speed)) == 2
+}
+
+/// Optional attack-step plays. For now this exposes Alpha Defender's required
+/// window; other combat spells and abilities are not enumerated here.
+fn combat_window<A: Policy + ?Sized, B: Policy + ?Sized>(
+    gs: &mut GameState, atk: usize, attackers: &[AttackerInfo], before_blockers: bool, a0: &A, a1: &B,
+) -> bool {
+    let mut acted = false;
+    let def = 1 - atk;
+    let mut actions = Vec::new();
+    for pidx in if before_blockers { [atk, def] } else { [def, atk] } {
+        actions.clear();
+        for (i, c) in gs.players[pidx].hand.iter().enumerate() {
+            if c.name() == "Alpha Defender" && can_play_alpha(gs, pidx, c.id) {
+                let (col, gray) = gs.card_cost(pidx, c.id);
+                if gs.can_pay(pidx, col, gray) {
+                    if actions.is_empty() {
+                        actions.push(Action::Pass);
+                    }
+                    exile_cast_actions(gs, pidx, i, &mut actions);
+                }
+            }
+        }
+        if actions.len() <= 1 {
+            continue;
+        }
+        // The previous player may have paid with a declared attacker or the
+        // attacking hero's weapon. Don't offer the next policy stale attackers.
+        let live_attackers;
+        let attackers = if acted {
+            live_attackers = attackers.iter().copied().filter(|a| {
+                if a.is_hero { gs.players[atk].weapon.is_some() } else { gs.find_patron(a.uid).is_some() }
+            }).collect::<Vec<_>>();
+            live_attackers.as_slice()
+        } else {
+            attackers
+        };
+        let choice = if pidx == 0 {
+            a0.choose_combat_play(gs, pidx, attackers, before_blockers, &actions)
+        } else {
+            a1.choose_combat_play(gs, pidx, attackers, before_blockers, &actions)
+        };
+        if let Some(&act @ Action::PlayCard { .. }) = actions.get(choice) {
+            apply_action(gs, pidx, act, a0, a1);
+            acted = true;
+        }
+    }
+    acted
+}
+
 /// Faithful combat. Attacker sends all profitable ready attackers + armed hero;
 /// Vindicator/Feeble forced blocks are assigned by the attacker, remaining
 /// blocks by the defender's policy. Damage resolves left-to-right with First
 /// Strike, simultaneous damage, Cleaving (both directions), Enrage triggers,
 /// weapon durability, and Sand Spear's post-attack Slumber.
 fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, atk: usize, a0: &A, a1: &B) {
-    use crate::action::AttackerInfo;
     if gs.winner.is_some() {
         return;
     }
@@ -950,7 +1107,6 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
     }
 
     // --- Build attacker descriptors for the defender ---
-    let h = gs.hardened_amount();
     let descr = |gs: &GameState, &(is_hero, uid): &(bool, u32)| -> AttackerInfo {
         if is_hero {
             let w = gs.players[atk].weapon.as_ref().unwrap();
@@ -967,7 +1123,18 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
             }
         }
     };
-    let infos: Vec<AttackerInfo> = attackers.iter().map(|a| descr(gs, a)).collect();
+    let mut infos: Vec<AttackerInfo> = attackers.iter().map(|a| descr(gs, a)).collect();
+    if combat_window(gs, atk, &infos, true, a0, a1) {
+        // Alpha's cost can remove one of your already-declared attackers.
+        attackers.retain(|&(hero, uid)| {
+            if hero { gs.players[atk].weapon.is_some() } else { gs.find_patron(uid).is_some() }
+        });
+        if attackers.is_empty() {
+            gs.in_attack_step = false;
+            return;
+        }
+        infos = attackers.iter().map(|a| descr(gs, a)).collect();
+    }
 
     // --- Forced blocks: Vindicator attacker or Feeble blocker ---
     // assignments[attacker_index] = Some(blocker_uid)
@@ -1016,12 +1183,20 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
         }
     }
 
+    if !attackers.is_empty() {
+        combat_window(gs, atk, &infos, false, a0, a1);
+    }
+    let h = gs.hardened_amount();
     // --- Resolve combat damage left to right ---
     for k in 0..attackers.len() {
         if gs.winner.is_some() {
             break;
         }
         let (is_hero, a_uid) = attackers[k];
+        // The attacking hero can also lose its weapon to an exile cost.
+        if is_hero && gs.players[atk].weapon.is_none() {
+            continue;
+        }
         // Attacker may have died earlier this step.
         if !is_hero && gs.find_patron(a_uid).map(|(p, _)| p != atk).unwrap_or(true) {
             continue;
@@ -1359,26 +1534,20 @@ fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameSta
 /// response was actually played. Pushes onto the stack (no auto-resolve; the
 /// window loop manages resolution).
 fn apply_response<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) -> bool {
-    if let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode } = act {
-        if hand_idx >= gs.players[pidx].hand.len() {
+    if let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act {
+        let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
+        let d = c.def();
+        if d.name == "Alpha Defender" && !can_play_alpha(gs, pidx, c.id) {
             return false;
         }
-        let c = gs.players[pidx].hand[hand_idx].clone();
-        let d = card_def(c.id);
         // Only Fast/Instant cards are legal responses (honor per-game speed override).
         let base = gs.overrides.get(&c.id).and_then(|o| o.speed).unwrap_or(speed_code(d.speed));
-        let eff = gs.effective_speed(pidx, base);
-        if eff == 0 {
+        if d.name != "Alpha Defender" && gs.effective_speed(pidx, base) == 0 {
             return false;
         }
-        let (col, gray) = gs.card_cost(pidx, c.id);
-        if !gs.can_pay(pidx, col, gray) {
-            return false;
-        }
-        gs.pay_cost(pidx, col, gray);
-        gs.players[pidx].hand.remove(hand_idx);
+        let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, 0) else { return false };
         let new_uid = gs.new_uid();
-        gs.stack.push(StackItem {
+        let item = StackItem {
             uid: new_uid,
             controller: pidx,
             is_spell: d.kind == Kind::Spell,
@@ -1391,8 +1560,12 @@ fn apply_response<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pi
             target_kind,
             mode,
             alt_mode,
-        });
-        let _ = (a0, a1);
+        };
+        if d.name == "Alpha Defender" {
+            resolve_stack_item(gs, item, a0, a1);
+        } else {
+            gs.stack.push(item);
+        }
         return true;
     }
     false

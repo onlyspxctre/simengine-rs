@@ -78,6 +78,10 @@ impl FastFlatMcPolicy {
 }
 
 impl Policy for FastFlatMcPolicy {
+    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
+        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
+    }
+
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;

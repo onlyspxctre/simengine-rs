@@ -7,8 +7,8 @@
 
 #[cfg(test)]
 mod rules {
-    use crate::action::{Action, Policy};
-    use crate::engine::{apply_action, new_game};
+    use crate::action::{Action, AttackerInfo, ExileCost, Policy};
+    use crate::engine::{apply_action, legal_actions, new_game};
     use crate::registry::id_by_name;
     use crate::state::{CardInst, Flags, GameState, Patron};
     use crate::types::*;
@@ -65,6 +65,195 @@ mod rules {
             Action::play(hi)
         };
         apply_action(gs, pidx, act, &a, &a);
+    }
+
+    fn pay_with_hand(hand_idx: usize, uid: u32) -> Action {
+        Action::play_with_cost(hand_idx, Some(ExileCost::Hand(uid)))
+    }
+
+    fn attack(gs: &mut GameState, atk: &dyn Policy, def: &dyn Policy) {
+        apply_action(gs, 0, Action::Attack { attacker_set: 0 }, atk, def);
+    }
+
+    #[test]
+    fn repress_needs_another_hand_card_and_exiles_before_drawing() {
+        let mut gs = dummy();
+        let repress = give(&mut gs, 0, "Repress");
+        assert_eq!(legal_actions(&gs, 0), vec![Action::Pass]);
+        let enemy = give(&mut gs, 1, "Mana Shield");
+        for action in [Action::play(0), pay_with_hand(0, repress), pay_with_hand(0, enemy)] {
+            apply_action(&mut gs, 0, action, &NoResp, &NoResp);
+        }
+        assert_eq!(gs.players[0].sources_tapped, 0);
+        assert_eq!(gs.players[0].hand[0].uid, repress);
+        assert!(gs.players[0].exile.is_empty());
+
+        let cost_uid = give(&mut gs, 0, "Sand Spear");
+        let other_uid = give(&mut gs, 0, "Time Passage");
+        // Exercise removal of a cost at an earlier index than the cast card.
+        gs.players[0].hand.swap(0, 1);
+        for uid in [cost_uid, other_uid] {
+            assert!(legal_actions(&gs, 0).contains(&pay_with_hand(1, uid)));
+        }
+        let deck_len = gs.players[0].main_deck.len();
+        apply_action(&mut gs, 0, pay_with_hand(1, cost_uid), &NoResp, &NoResp);
+        let p = &gs.players[0];
+        assert_eq!(p.sources_tapped, 1);
+        assert_eq!(p.exile[0].uid, cost_uid);
+        assert_eq!(p.graveyard[0].uid, repress);
+        assert_eq!(p.main_deck.len(), deck_len - 2);
+        assert_eq!(p.hand.len(), 3);
+        assert_eq!(p.hand[0].uid, other_uid);
+    }
+
+    #[test]
+    fn repress_exile_cost_is_not_refunded_when_countered() {
+        struct CounterRepress;
+        impl Policy for CounterRepress {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn sand_monster(&self, _: &GameState, _: usize, _: CardId) -> bool { true }
+        }
+        let mut gs = dummy();
+        let repress = give(&mut gs, 0, "Repress");
+        let cost_uid = give(&mut gs, 0, "Sand Spear");
+        give(&mut gs, 1, "Sand Monster");
+        let deck_len = gs.players[0].main_deck.len();
+        apply_action(&mut gs, 0, pay_with_hand(0, cost_uid), &NoResp, &CounterRepress);
+        let p = &gs.players[0];
+        assert_eq!(p.sources_tapped, 1);
+        assert!(p.hand.is_empty());
+        assert_eq!(p.exile[0].uid, cost_uid);
+        assert_eq!(p.main_deck.len(), deck_len + 1);
+        assert_eq!(p.main_deck[0].uid, repress);
+    }
+
+    #[test]
+    fn stack_response_cannot_bypass_alpha_timing_or_repress_cost() {
+        struct Response(Action);
+        impl Policy for Response {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn respond_to_stack(&self, _: &GameState, _: usize) -> Option<Action> { Some(self.0) }
+        }
+        let mut gs = dummy();
+        let entropy = give(&mut gs, 1, "Shifting Entropy");
+        play(&mut gs, 1, entropy, 0); // Repress is Fast for P1.
+        let alpha = give(&mut gs, 1, "Alpha Defender");
+        let repress = give(&mut gs, 1, "Repress");
+        let cost = give(&mut gs, 1, "Mana Shield");
+        let mana = gs.players[1].sources_tapped;
+        for response in [pay_with_hand(0, cost), Action::play(1), pay_with_hand(1, repress)] {
+            give(&mut gs, 0, "Time Passage");
+            apply_action(&mut gs, 0, Action::play(0), &NoResp, &Response(response));
+            assert_eq!(gs.players[1].sources_tapped, mana);
+            assert_eq!(gs.players[1].hand.iter().map(|c| c.uid).collect::<Vec<_>>(), [alpha, repress, cost]);
+            assert!(gs.players[1].board.is_empty());
+            assert!(gs.players[1].exile.is_empty());
+        }
+        give(&mut gs, 0, "Time Passage");
+        apply_action(&mut gs, 0, Action::play(0), &NoResp, &Response(pay_with_hand(1, cost)));
+        assert_eq!(gs.players[1].exile[0].uid, cost);
+        assert_eq!(gs.players[1].graveyard[0].uid, repress);
+    }
+
+    #[test]
+    fn alpha_rejects_illegal_timing_and_exile_choices() {
+        let mut gs = dummy();
+        let alpha = give(&mut gs, 1, "Alpha Defender");
+        let cost = give(&mut gs, 1, "Mana Shield");
+        let immune = place(&mut gs, 1, "Timeless Champion", 6, 6, 0, false);
+        let enemy = place(&mut gs, 0, "Greedy Goblin", 2, 2, 0, false);
+        let board_payment = |uid| Action::play_with_cost(0, Some(ExileCost::Board(uid)));
+        let try_cast = |gs: &mut GameState, a| apply_action(gs, 1, a, &NoResp, &NoResp);
+        assert!(!legal_actions(&gs, 1).iter().any(|a| matches!(a, Action::PlayCard { hand_idx: 0, .. })));
+        try_cast(&mut gs, pay_with_hand(0, cost));
+        gs.in_attack_step = true;
+        for action in [Action::play(0), pay_with_hand(0, alpha), board_payment(immune), board_payment(enemy)] {
+            try_cast(&mut gs, action);
+        }
+        gs.players[1].sources_total = 5;
+        try_cast(&mut gs, pay_with_hand(0, cost));
+        gs.players[1].sources_total = 10;
+        place(&mut gs, 0, "Timeline Remnant", 3, 3, 0, false);
+        try_cast(&mut gs, pay_with_hand(0, cost));
+        assert_eq!(gs.players[1].sources_tapped, 0);
+        assert_eq!(gs.players[1].hand.len(), 2);
+        assert_eq!(gs.players[1].board[0].uid, immune);
+        assert_eq!(gs.players[0].board[0].uid, enemy);
+        assert!(gs.players[1].exile.is_empty());
+    }
+
+    #[test]
+    fn alpha_resolves_in_time_to_block_for_both_default_policies() {
+        use crate::{agents::HeuristicPolicy, linear_agent::LinearPolicy};
+        let linear = LinearPolicy::default();
+        for defender in [&HeuristicPolicy as &dyn Policy, &linear] {
+            let mut gs = dummy();
+            let enemy = place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+            gs.players[1].vitality = 4;
+            give(&mut gs, 1, "Alpha Defender");
+            let cost = give(&mut gs, 1, "Mana Shield");
+            attack(&mut gs, &NoResp, defender);
+            assert_eq!(gs.winner, None);
+            assert_eq!(gs.players[1].vitality, 4);
+            assert_eq!(gs.players[1].sources_tapped, 6);
+            assert_eq!(gs.players[1].exile[0].uid, cost);
+            assert_eq!(gs.players[1].board[0].name(), "Alpha Defender");
+            assert_eq!(gs.players[1].board[0].vitality, 4);
+            assert!(gs.find_patron(enemy).is_none());
+            assert!(gs.stack.is_empty());
+            assert!(!gs.in_attack_step);
+        }
+    }
+
+    #[test]
+    fn alpha_board_cost_removes_card_and_late_alpha_cannot_block() {
+        struct LateAlpha(u32);
+        impl Policy for LateAlpha {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
+                if before { 0 } else {
+                    actions.iter().position(|a| *a == Action::play_with_cost(0, Some(ExileCost::Board(self.0)))).unwrap()
+                }
+            }
+        }
+        for name in ["Scholar of Arcadia", "Mana Shield Token"] {
+            let mut gs = dummy();
+            place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+            let cost = place(&mut gs, 1, name, 0, 3, 0, false);
+            gs.players[1].vitality = 4;
+            give(&mut gs, 1, "Alpha Defender");
+            attack(&mut gs, &NoResp, &LateAlpha(cost));
+            assert_eq!(gs.winner, Some(0));
+            assert_eq!(gs.players[1].sources_tapped, 6);
+            assert!(gs.find_patron(cost).is_none());
+            assert_eq!(gs.players[1].board[0].name(), "Alpha Defender");
+            assert_eq!(gs.players[1].board[0].vitality, 8);
+            assert_eq!(gs.players[1].exile.first().map(|c| c.uid), (name != "Mana Shield Token").then_some(cost));
+            assert!(gs.players[1].graveyard.is_empty());
+        }
+    }
+
+    #[test]
+    fn attacker_can_exile_a_declared_patron_but_alpha_does_not_join_the_attack() {
+        struct SwapAttacker(u32);
+        impl Policy for SwapAttacker {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
+                let cost = Action::play_with_cost(0, Some(ExileCost::Board(self.0)));
+                if before { actions.iter().position(|a| *a == cost).unwrap() } else { 0 }
+            }
+        }
+        let mut gs = dummy();
+        let cost = place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+        place(&mut gs, 0, "Greedy Goblin", 2, 2, 0, false);
+        give(&mut gs, 0, "Alpha Defender");
+        attack(&mut gs, &SwapAttacker(cost), &NoResp);
+        assert_eq!(gs.players[1].vitality, 28);
+        assert_eq!(gs.players[0].exile[0].uid, cost);
+        assert!(gs.find_patron(cost).is_none());
+        let alpha = gs.players[0].board.iter().find(|pt| pt.name() == "Alpha Defender").unwrap();
+        assert_eq!(alpha.attacked_this_turn, 0);
+        assert!(alpha.summoning_sick);
     }
 
     // --- Grim Reaper shared bonus ---

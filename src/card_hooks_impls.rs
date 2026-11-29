@@ -294,7 +294,7 @@ impl CardHooks for FlashOfKnowledge {
 pub struct Repress;
 impl CardHooks for Repress {
     fn on_resolve(&self, gs: &mut GameState, pidx: usize, _uid: u32, _t: TargetInfo) {
-        // Draw two (the exile-a-card cost is handled at cast; simplified).
+        // The additional exile cost was paid before the spell went on the stack.
         gs.draw_card(pidx);
         gs.draw_card(pidx);
     }

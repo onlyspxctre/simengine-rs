@@ -10,7 +10,14 @@
 
 use crate::types::CardId;
 
-/// A main-phase action a player can take. `Pass` ends the action phase.
+/// An additional casting cost, identified by card UID rather than a zone index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExileCost {
+    Hand(u32),
+    Board(u32),
+}
+
+/// A play or action the policy can choose. `Pass` ends the current window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Pass,
@@ -22,6 +29,7 @@ pub enum Action {
         target_kind: u8,
         mode: u8,
         alt_mode: u8,
+        exile: Option<ExileCost>,
     },
     /// Enter an attack step with a set of attackers (encoded separately).
     Attack {
@@ -35,6 +43,10 @@ pub enum Action {
 
 impl Action {
     pub fn play(hand_idx: usize) -> Action {
+        Self::play_with_cost(hand_idx, None)
+    }
+
+    pub fn play_with_cost(hand_idx: usize, exile: Option<ExileCost>) -> Action {
         Action::PlayCard {
             hand_idx,
             target_uid: 0,
@@ -42,8 +54,10 @@ impl Action {
             target_kind: 0,
             mode: 0,
             alt_mode: 0,
+            exile,
         }
     }
+
     pub fn play_target(hand_idx: usize, target_uid: u32) -> Action {
         Action::PlayCard {
             hand_idx,
@@ -52,6 +66,7 @@ impl Action {
             target_kind: 1,
             mode: 0,
             alt_mode: 0,
+            exile: None,
         }
     }
 }
@@ -115,6 +130,18 @@ pub trait Policy {
     /// Interrupt: opponent played a Node/Rune/Arena named `name`. Dispell it?
     fn cast_dispell(&self, _gs: &crate::state::GameState, _pidx: usize, _name: &str) -> bool {
         false
+    }
+
+    /// Choose an optional play during a declared attack. Index zero is Pass.
+    fn choose_combat_play(
+        &self,
+        _gs: &crate::state::GameState,
+        _pidx: usize,
+        _attackers: &[AttackerInfo],
+        _before_blockers: bool,
+        _actions: &[Action],
+    ) -> usize {
+        0
     }
 
     /// Response window: with something on the stack, optionally play a Fast/

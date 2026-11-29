@@ -6,7 +6,7 @@
 //! and the agent only scores/picks. Parity is statistical (similar win rates),
 //! not move-for-move.
 
-use crate::action::{Action, AttackerInfo, Policy};
+use crate::action::{Action, AttackerInfo, ExileCost, Policy};
 use crate::engine::legal_actions;
 use crate::registry::card_def;
 use crate::state::GameState;
@@ -79,6 +79,48 @@ pub fn heuristic_block_plan(gs: &GameState, def: usize, attackers: &[AttackerInf
     plan
 }
 
+/// Conservative shared Alpha policy, similar to Python's before-blockers
+/// heuristic. Legality is decided by the engine; this only decides whether to
+/// commit the mana and which eligible card to spend.
+pub fn heuristic_combat_play(
+    gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action],
+) -> usize {
+    if !before_blockers || pidx == gs.active_player {
+        return 0;
+    }
+    let p = &gs.players[pidx];
+    let h = gs.hardened_amount();
+    let incoming: i32 = attackers.iter().map(|a| (a.attack - h).max(0)).sum();
+    let n_blockers = p.board.iter().filter(|pt| pt.can_block()).count();
+    let need_blockers = incoming >= p.vitality - 6 || (attackers.len() > n_blockers && incoming >= 3);
+    let useful_block = attackers.iter().any(|a| {
+        a.attack > h && a.keywords & Keywords::MENACING == 0
+            && (a.attack >= 3 || incoming >= p.vitality - 8)
+    });
+    if !need_blockers || !useful_block {
+        return 0;
+    }
+
+    actions.iter().enumerate().filter_map(|(i, action)| {
+        let Action::PlayCard { hand_idx, exile: Some(exile), .. } = action else { return None };
+        if p.hand.get(*hand_idx)?.name() != "Alpha Defender" {
+            return None;
+        }
+        let key = match exile {
+            ExileCost::Hand(uid) => (2, p.hand.iter().find(|c| c.uid == *uid)?.def().total_cost()),
+            ExileCost::Board(uid) => match p.board.iter().find(|pt| pt.uid == *uid) {
+                Some(pt) => match pt.name() {
+                    "Mana Shield Token" => (0, 0),
+                    "Scholar of Arcadia" | "Clairvoyant Mage" => (1, pt.current_attack(gs) * 2 + pt.vitality),
+                    _ => (3, pt.current_attack(gs) * 2 + pt.vitality),
+                },
+                None => (4, 0), // Other legal permanents are a last resort.
+            },
+        };
+        Some((i, key))
+    }).min_by_key(|&(_, key)| key).map_or(0, |(i, _)| i)
+}
+
 /// Shared tactical scoring of a candidate action, from pidx's view. Higher is
 /// better. Captures the heuristic's priorities: develop board, attack when
 /// profitable, play removal on threats, curve out.
@@ -86,9 +128,14 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
     match act {
         Action::Pass => 0.0,
         Action::Attack { .. } => attack_value(gs, pidx),
-        Action::PlayCard { hand_idx, target_uid, .. } => {
+        Action::PlayCard { hand_idx, target_uid, exile, .. } => {
             let c = &gs.players[pidx].hand[*hand_idx];
-            let base = play_value(gs, pidx, c.id);
+            let extra_cost = match exile {
+                Some(ExileCost::Hand(uid)) => gs.players[pidx].hand.iter()
+                    .find(|c| c.uid == *uid).map_or(0.0, |c| 0.05 * c.def().total_cost() as f32),
+                _ => 0.0,
+            };
+            let base = play_value(gs, pidx, c.id) - extra_cost;
             if *target_uid != 0 {
                 base + target_bonus(gs, pidx, c.id, *target_uid)
             } else {
@@ -280,6 +327,10 @@ impl Policy for HeuristicPolicy {
 
     fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {
         matches!(name, "The Godrays" | "Shifting Entropy" | "Warped Reality" | "Lightning")
+    }
+
+    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
+        heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
     }
 
     fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
