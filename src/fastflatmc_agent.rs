@@ -1,0 +1,129 @@
+//! FastFlatMC: FlatMC tuned to match the Python implementation closely.
+//!
+//! Differences from flatmc_agent::FlatMcPolicy that make it faster and more
+//! faithful to Python's FlatMCAgent:
+//!   - rollouts=12, top_k=3 (Python defaults), fewer playouts per decision.
+//!   - the candidate pool is the heuristic-SCORE-ORDERED top_k (via
+//!     agents::action_value), so rollouts are spent on genuinely good candidates
+//!     rather than an arbitrary subset. This both matches Python's
+//!     `candidates[:top_k]` on a score-sorted list AND avoids wasted playouts.
+//!   - the heuristic's top candidate is the baseline; override only by margin.
+//!
+//! Same determinize + rollout-to-terminal core; this is purely a tuning/selection
+//! refinement for cheaper, Python-faithful behavior.
+
+use crate::action::{Action, AttackerInfo, Policy};
+use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
+use crate::engine::{apply_action_eval, play_out};
+use crate::registry::card_def;
+use crate::state::{GameState, Rng};
+use crate::types::*;
+
+pub struct FastFlatMcPolicy {
+    pub rollouts: u32,
+    pub top_k: usize,
+    pub margin: f32,
+    pub seed: u64,
+}
+
+impl Default for FastFlatMcPolicy {
+    fn default() -> Self {
+        // Python FlatMCAgent defaults.
+        FastFlatMcPolicy { rollouts: 12, top_k: 3, margin: 0.08, seed: 0xFA57_11C0 }
+    }
+}
+
+impl FastFlatMcPolicy {
+    fn determinize(&self, gs: &mut GameState, root: usize, rng: &mut Rng) {
+        let opp = 1 - root;
+        let tokens: Vec<_> = gs.players[opp].hand.iter().filter(|c| card_def(c.id).is_token).cloned().collect();
+        let nontok: Vec<_> = gs.players[opp].hand.iter().filter(|c| !card_def(c.id).is_token).cloned().collect();
+        gs.players[opp].main_deck.extend(nontok.iter().cloned());
+        let deck = &mut gs.players[opp].main_deck;
+        rng.shuffle(deck);
+        let redraw = nontok.len().min(gs.players[opp].main_deck.len());
+        let mut new_hand = tokens;
+        for _ in 0..redraw {
+            new_hand.push(gs.players[opp].main_deck.remove(0));
+        }
+        gs.players[opp].hand = new_hand;
+        let my_deck = &mut gs.players[root].main_deck;
+        rng.shuffle(my_deck);
+    }
+
+    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, rng: &mut Rng) -> f32 {
+        let h = HeuristicPolicy;
+        let mut wins = 0u32;
+        for _ in 0..self.rollouts {
+            let mut sim = gs.clone();
+            self.determinize(&mut sim, pidx, rng);
+            if let Some(act) = action {
+                apply_action_eval(&mut sim, pidx, act);
+            }
+            let winner = if sim.winner.is_some() { sim.winner.unwrap() } else { play_out(&mut sim, &h, &h) };
+            if winner == pidx {
+                wins += 1;
+            }
+        }
+        wins as f32 / self.rollouts as f32
+    }
+}
+
+impl Policy for FastFlatMcPolicy {
+    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        if actions.len() <= 1 {
+            return 0;
+        }
+        let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
+
+        // Score-order the non-Pass candidates by the heuristic's action_value,
+        // then take the top_k (Python's candidates[:top_k] on a sorted list).
+        let mut scored: Vec<(usize, f32)> = actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !matches!(a, Action::Pass))
+            .map(|(i, a)| (i, action_value(gs, pidx, a)))
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(self.top_k.max(1));
+
+        if scored.is_empty() {
+            return 0; // only Pass
+        }
+
+        // Baseline = heuristic's top candidate; override only by margin.
+        let top_i = scored[0].0;
+        let mut best_i = top_i;
+        let mut best_wr = self.evaluate(gs, pidx, Some(actions[top_i]), &mut rng);
+
+        for &(i, _) in scored.iter().skip(1) {
+            let wr = self.evaluate(gs, pidx, Some(actions[i]), &mut rng);
+            if wr > best_wr + self.margin {
+                best_wr = wr;
+                best_i = i;
+            }
+        }
+        // Finish (Pass) option.
+        if let Some(pass_i) = actions.iter().position(|a| matches!(a, Action::Pass)) {
+            let wr = self.evaluate(gs, pidx, None, &mut rng);
+            if wr > best_wr + self.margin {
+                best_i = pass_i;
+            }
+        }
+        best_i
+    }
+
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+        heuristic_block_plan(gs, pidx, attackers)
+    }
+    fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
+        gs.players[pidx].hand.iter().enumerate()
+            .filter(|(_, c)| card_def(c.id).total_cost() > 3)
+            .map(|(i, _)| i).collect()
+    }
+    fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
+        idx.sort_by_key(|&i| card_def(gs.players[pidx].hand[i].id).total_cost());
+        idx.into_iter().take(n).collect()
+    }
+}

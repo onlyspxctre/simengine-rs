@@ -82,7 +82,7 @@ pub fn heuristic_block_plan(gs: &GameState, def: usize, attackers: &[AttackerInf
 /// Shared tactical scoring of a candidate action, from pidx's view. Higher is
 /// better. Captures the heuristic's priorities: develop board, attack when
 /// profitable, play removal on threats, curve out.
-fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
+pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
     match act {
         Action::Pass => 0.0,
         Action::Attack { .. } => attack_value(gs, pidx),
