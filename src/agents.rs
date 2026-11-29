@@ -6,11 +6,78 @@
 //! and the agent only scores/picks. Parity is statistical (similar win rates),
 //! not move-for-move.
 
-use crate::action::{Action, Policy};
+use crate::action::{Action, AttackerInfo, Policy};
 use crate::engine::legal_actions;
 use crate::registry::card_def;
 use crate::state::GameState;
 use crate::types::*;
+
+/// Shared blocking logic: prevent lethal first, then make profitable trades.
+fn block_plan(gs: &GameState, def: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+    let h = gs.hardened_amount();
+    let mut avail: Vec<u32> = gs.players[def]
+        .board
+        .iter()
+        .filter(|p| p.can_block())
+        .map(|p| p.uid)
+        .collect();
+    let mut plan = vec![None; attackers.len()];
+    let incoming: i32 = attackers.iter().map(|a| (a.attack - h).max(0)).sum();
+    let must_survive = incoming >= gs.players[def].vitality;
+
+    let mut order: Vec<usize> = (0..attackers.len()).collect();
+    order.sort_by_key(|&k| -((attackers[k].attack - h).max(0)));
+
+    let patron_stats = |uid: u32| -> Option<(i32, i32)> {
+        gs.find_patron(uid).map(|(p, i)| {
+            let pt = &gs.players[p].board[i];
+            (pt.current_attack(gs), pt.vitality)
+        })
+    };
+
+    for k in order {
+        let info = attackers[k];
+        if info.keywords & Keywords::MENACING != 0 {
+            continue;
+        }
+        let eff = (info.attack - h).max(0);
+        if eff == 0 {
+            continue;
+        }
+        let mut best: Option<(usize, i32)> = None;
+        for (ai, &buid) in avail.iter().enumerate() {
+            let (b_atk, b_vit) = match patron_stats(buid) {
+                Some(s) => s,
+                None => continue,
+            };
+            let atk_fs = info.keywords & Keywords::FIRST_STRIKE != 0;
+            let blk_kills = (b_atk - h).max(0) >= info.vitality && !info.is_hero;
+            let blk_dies = eff >= b_vit;
+            let mut score = 0i32;
+            if blk_kills && !(atk_fs && blk_dies) {
+                score += info.attack * 2 + info.vitality;
+            }
+            if blk_dies {
+                score -= b_atk * 2 + b_vit;
+            } else {
+                score += 1;
+            }
+            if must_survive {
+                score += eff * 3;
+            }
+            if best.map(|(_, s)| score > s).unwrap_or(true) {
+                best = Some((ai, score));
+            }
+        }
+        if let Some((ai, score)) = best {
+            if score > 0 || must_survive {
+                plan[k] = Some(avail[ai]);
+                avail.remove(ai);
+            }
+        }
+    }
+    plan
+}
 
 /// Shared tactical scoring of a candidate action, from pidx's view. Higher is
 /// better. Captures the heuristic's priorities: develop board, attack when
@@ -143,6 +210,10 @@ impl Policy for HeuristicPolicy {
         idx.sort_by_key(|&i| card_def(gs.players[pidx].hand[i].id).total_cost());
         idx.into_iter().take(n).collect()
     }
+
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+        block_plan(gs, pidx, attackers)
+    }
 }
 
 /// LinearAgent: score the *resulting state* of each action with a weight vector.
@@ -166,6 +237,9 @@ impl Policy for LinearPolicy {
             }
         }
         best
+    }
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
+        block_plan(gs, pidx, attackers)
     }
 }
 

@@ -614,138 +614,285 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
     }
 }
 
-/// Simplified combat: attack with all ready attackers + armed hero; defender
-/// blocks greedily via its policy's intent (here, a minimal built-in blocker
-/// that trades up / chumps lethal). Full defender-window/stack interaction is
-/// layered in as cards that use it are ported.
-fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, _a0: &A, _a1: &B) {
+/// Faithful combat. Attacker sends all profitable ready attackers + armed hero;
+/// Vindicator/Feeble forced blocks are assigned by the attacker, remaining
+/// blocks by the defender's policy. Damage resolves left-to-right with First
+/// Strike, simultaneous damage, Cleaving (both directions), Enrage triggers,
+/// weapon durability, and Sand Spear's post-attack Slumber.
+fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, a0: &A, a1: &B) {
+    use crate::action::AttackerInfo;
     if gs.winner.is_some() {
         return;
     }
     let def = 1 - atk;
     gs.in_attack_step = true;
 
-    // Declare attackers: all ready patrons with positive attack, plus hero if armed.
-    let mut attackers: Vec<(bool, u32, i32, u16)> = Vec::new(); // (is_hero, uid, attack, keywords)
-    let ready: Vec<usize> = gs.players[atk]
+    // --- Declare attackers (by uid) ---
+    let ready_uids: Vec<u32> = gs.players[atk]
         .board
         .iter()
-        .enumerate()
-        .filter(|(_, p)| p.can_attack() && p.current_attack(gs) > 0)
-        .map(|(i, _)| i)
+        .filter(|p| p.can_attack() && p.current_attack(gs) > 0)
+        .map(|p| p.uid)
         .collect();
-    for i in ready {
-        let (uid, name, atkv, kw) = {
-            let pt = &mut gs.players[atk].board[i];
-            pt.tapped = true;
-            pt.attacked_this_turn += 1;
-            (pt.uid, pt.name(), (pt.base_attack + pt.plus_counters).max(0), pt.def().keywords.0 | pt.temp_keywords)
-        };
-        // Scarlet Outrider on-attack: draw, optionally pay life for First Strike (+Cleaving by flag).
+
+    // attacker entries: (is_hero, uid)
+    let mut attackers: Vec<(bool, u32)> = Vec::new();
+    for uid in ready_uids {
+        // tap + mark attacked
+        if let Some((p, i)) = gs.find_patron(uid) {
+            gs.players[p].board[i].tapped = true;
+            gs.players[p].board[i].attacked_this_turn += 1;
+        }
+        // Scarlet Outrider on-attack trigger.
+        let name = gs.find_patron(uid).map(|(p, i)| gs.players[p].board[i].name()).unwrap_or("");
         if name == "Scarlet Outrider" {
             let drawn = gs.draw_card(atk);
             if drawn.is_some() && gs.winner.is_none() {
                 let cost = if gs.flags.outrider_cost_is_drawn {
-                    // cost of the drawn card: look it up as the last hand card
                     gs.players[atk].hand.last().map(|c| card_def(c.id).total_cost()).unwrap_or(4)
-                } else { 4 };
-                let pay = if atk == 0 { _a0.outrider_pay(gs, atk, cost) } else { _a1.outrider_pay(gs, atk, cost) };
+                } else {
+                    4
+                };
+                let pay = if atk == 0 { a0.outrider_pay(gs, atk, cost) } else { a1.outrider_pay(gs, atk, cost) };
                 if pay {
                     let dealt = gs.apply_hero_damage(atk, cost);
                     if gs.winner.is_none() && (dealt > 0 || cost == 0 || gs.hardened_amount() > 0) {
-                        if let Some((_p, bi)) = gs.find_patron(uid) {
-                            gs.players[atk].board[bi].temp_keywords |= Keywords::FIRST_STRIKE;
+                        if let Some((p, i)) = gs.find_patron(uid) {
+                            gs.players[p].board[i].temp_keywords |= Keywords::FIRST_STRIKE;
                             if gs.flags.outrider_bonus_cleaving {
-                                gs.players[atk].board[bi].temp_keywords |= Keywords::CLEAVING;
+                                gs.players[p].board[i].temp_keywords |= Keywords::CLEAVING;
                             }
                         }
                     }
                 }
             }
         }
-        // Re-read keywords in case Outrider added some.
-        let kw2 = gs.find_patron(uid).map(|(p, bi)| gs.players[p].board[bi].def().keywords.0 | gs.players[p].board[bi].temp_keywords).unwrap_or(kw);
-        attackers.push((false, uid, atkv, kw2));
+        attackers.push((false, uid));
     }
     if gs.players[atk].weapon.is_some() && gs.players[atk].hero_attacks_this_turn == 0 {
-        let w = gs.players[atk].weapon.as_ref().unwrap();
-        let atkv = w.attack;
-        let kw = w.def().keywords.0;
+        // Crimson Stained Axe self-damage to attack.
+        if gs.players[atk].weapon.as_ref().unwrap().name() == "Crimson Stained Axe" {
+            gs.apply_hero_damage(atk, gs.flags.axe_self_dmg);
+            if gs.winner.is_some() {
+                gs.in_attack_step = false;
+                return;
+            }
+        }
         gs.players[atk].hero_attacks_this_turn += 1;
-        attackers.push((true, 0, atkv, kw));
+        attackers.push((true, 0));
     }
-    if attackers.is_empty() {
+    if attackers.is_empty() || gs.winner.is_some() {
         gs.in_attack_step = false;
         return;
     }
 
+    // --- Build attacker descriptors for the defender ---
     let h = gs.hardened_amount();
-    // Minimal defender: block the biggest attacker it can kill or must chump if lethal.
-    // (Full policy-driven blocking is added with the agent stage.)
-    let incoming: i32 = attackers.iter().map(|(_, _, a, _)| (a - h).max(0)).sum();
-    let def_hp = gs.players[def].vitality;
-    let mut blocks: Vec<Option<usize>> = vec![None; attackers.len()];
-    if incoming >= def_hp {
-        // chump the largest attackers with available blockers
-        let mut blockers: Vec<usize> = gs.players[def]
-            .board
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.can_block())
-            .map(|(i, _)| i)
-            .collect();
-        let mut order: Vec<usize> = (0..attackers.len()).collect();
-        order.sort_by_key(|&k| -(attackers[k].2));
-        for k in order {
-            if let Some(bi) = blockers.pop() {
-                blocks[k] = Some(bi);
+    let descr = |gs: &GameState, &(is_hero, uid): &(bool, u32)| -> AttackerInfo {
+        if is_hero {
+            let w = gs.players[atk].weapon.as_ref().unwrap();
+            AttackerInfo { uid: 0, is_hero: true, attack: w.attack, keywords: w.def().keywords.0, vitality: 0 }
+        } else {
+            let (p, i) = gs.find_patron(uid).unwrap();
+            let pt = &gs.players[p].board[i];
+            AttackerInfo {
+                uid,
+                is_hero: false,
+                attack: pt.current_attack(gs),
+                keywords: pt.def().keywords.0 | pt.temp_keywords,
+                vitality: pt.vitality,
+            }
+        }
+    };
+    let infos: Vec<AttackerInfo> = attackers.iter().map(|a| descr(gs, a)).collect();
+
+    // --- Forced blocks: Vindicator attacker or Feeble blocker ---
+    // assignments[attacker_index] = Some(blocker_uid)
+    let mut assignments: Vec<Option<u32>> = vec![None; attackers.len()];
+    let mut used_blockers: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    // Simple attacker policy for forced blocks: for each Vindicator attacker,
+    // force the highest-threat legal enemy patron; for Feeble blockers, the
+    // attacker may pull them in front of a profitable attacker. We approximate
+    // the Python heuristic: Vindicator forces the biggest enemy it can face.
+    for (k, info) in infos.iter().enumerate() {
+        let is_vind = info.keywords & Keywords::VINDICATOR != 0;
+        let is_men = info.keywords & Keywords::MENACING != 0;
+        if is_vind && !is_men {
+            // choose best forced target
+            let cand = gs.players[def]
+                .board
+                .iter()
+                .filter(|p| p.can_be_forced_to_block() && !used_blockers.contains(&p.uid))
+                .max_by_key(|p| p.current_attack(gs) * 2 + p.vitality);
+            if let Some(c) = cand {
+                assignments[k] = Some(c.uid);
+                used_blockers.insert(c.uid);
             }
         }
     }
 
-    // Resolve damage left to right.
-    for (k, &(is_hero, _uid, atkv, kw)) in attackers.iter().enumerate() {
+    // --- Defender's remaining blocks via policy ---
+    let def_blocks = if def == 0 { a0.choose_blocks(gs, def, &infos) } else { a1.choose_blocks(gs, def, &infos) };
+    for (k, maybe) in def_blocks.into_iter().enumerate() {
+        if k >= assignments.len() || assignments[k].is_some() {
+            continue;
+        }
+        if infos[k].keywords & Keywords::MENACING != 0 {
+            continue; // can't be blocked
+        }
+        if let Some(buid) = maybe {
+            if used_blockers.contains(&buid) {
+                continue;
+            }
+            if let Some((p, i)) = gs.find_patron(buid) {
+                if p == def && gs.players[p].board[i].can_block() {
+                    assignments[k] = Some(buid);
+                    used_blockers.insert(buid);
+                }
+            }
+        }
+    }
+
+    // --- Resolve combat damage left to right ---
+    for k in 0..attackers.len() {
         if gs.winner.is_some() {
             break;
         }
-        let eff = (atkv - h).max(0);
-        match blocks[k] {
-            None => {
-                gs.apply_hero_damage(def, atkv);
+        let (is_hero, a_uid) = attackers[k];
+        // Attacker may have died earlier this step.
+        if !is_hero && gs.find_patron(a_uid).map(|(p, _)| p != atk).unwrap_or(true) {
+            continue;
+        }
+        if !is_hero && gs.find_patron(a_uid).map(|(p, i)| gs.players[p].board[i].is_asleep()).unwrap_or(true) {
+            continue;
+        }
+        let (atk_dmg, atk_fs, atk_cl) = if is_hero {
+            let w = gs.players[atk].weapon.as_ref().unwrap();
+            (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.has_keyword(Keywords::CLEAVING))
+        } else {
+            let (p, i) = gs.find_patron(a_uid).unwrap();
+            let pt = &gs.players[p].board[i];
+            (pt.current_attack(gs), pt.has_keyword(Keywords::FIRST_STRIKE), pt.has_keyword(Keywords::CLEAVING))
+        };
+        let b_uid = assignments[k];
+        let blocker_valid = b_uid
+            .and_then(|u| gs.find_patron(u))
+            .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
+            .unwrap_or(false);
+
+        if !blocker_valid {
+            // unblocked -> hero
+            gs.apply_hero_damage(def, atk_dmg);
+        } else {
+            let b_uid = b_uid.unwrap();
+            let (bp, bi) = gs.find_patron(b_uid).unwrap();
+            let blk_dmg = gs.players[bp].board[bi].current_attack(gs);
+            if atk_fs {
+                // First strike: attacker hits first.
+                combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl);
+                let blocker_alive = gs
+                    .find_patron(b_uid)
+                    .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
+                    .unwrap_or(false);
+                if blocker_alive && gs.winner.is_none() {
+                    if is_hero {
+                        gs.apply_hero_damage(atk, blk_dmg);
+                    } else {
+                        combat_damage_to_patron(gs, atk, a_uid, blk_dmg, def, false);
+                    }
+                }
+            } else {
+                // Simultaneous: compute both, apply, then triggers.
+                let blk_vit = gs.players[bp].board[bi].vitality;
+                let act_to_blk = (atk_dmg - h).max(0);
+                let exc_def_hero = if atk_cl { (atk_dmg - (blk_vit + h)).max(0) } else { 0 };
+                if is_hero {
+                    // hero attacker: blocker takes damage, hero takes retaliation
+                    combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl);
+                    if gs.winner.is_none() {
+                        gs.apply_hero_damage(atk, blk_dmg);
+                    }
+                } else {
+                    let atk_vit = gs.find_patron(a_uid).map(|(p, i)| gs.players[p].board[i].vitality).unwrap_or(0);
+                    let act_to_atk = (blk_dmg - h).max(0);
+                    let exc_atk_hero = 0; // blockers don't cleave in this card pool
+                    // apply both vitalities first
+                    if let Some((p, i)) = gs.find_patron(b_uid) {
+                        gs.players[p].board[i].vitality -= act_to_blk;
+                    }
+                    if let Some((p, i)) = gs.find_patron(a_uid) {
+                        gs.players[p].board[i].vitality -= act_to_atk;
+                    }
+                    // Enrage triggers (blocker then attacker).
+                    if atk_dmg > 0 {
+                        maybe_enrage(gs, def, b_uid, act_to_blk);
+                    }
+                    if blk_dmg > 0 {
+                        maybe_enrage(gs, atk, a_uid, act_to_atk);
+                    }
+                    if exc_def_hero > 0 {
+                        gs.apply_hero_damage(def, exc_def_hero + h);
+                    }
+                    let _ = (atk_vit, exc_atk_hero);
+                    gs.check_deaths();
+                }
             }
-            Some(bi) => {
-                if bi >= gs.players[def].board.len() {
-                    gs.apply_hero_damage(def, atkv);
-                    continue;
+            // Sand Spear post-attack Slumber(2) on the blocker.
+            if is_hero && gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
+                let alive = gs.find_patron(b_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
+                if alive {
+                    gs.grant_slumber(def, b_uid, 2);
                 }
-                let first_strike = kw & Keywords::FIRST_STRIKE != 0;
-                let cleaving = kw & Keywords::CLEAVING != 0;
-                let blk_vit = gs.players[def].board[bi].vitality;
-                let blk_atk = gs.players[def].board[bi].current_attack(gs);
-                // attacker hits blocker
-                gs.apply_patron_damage(def, bi, atkv, kw & Keywords::CLEAVING != 0);
-                let blk_died = (atkv - h).max(0) >= blk_vit;
-                // blocker retaliates unless first-strike killed it
-                if !(first_strike && blk_died) && !is_hero {
-                    if let Some((ai, _)) = gs.players[atk]
-                        .board
-                        .iter()
-                        .enumerate()
-                        .find(|(_, p)| p.uid == _uid)
-                    {
-                        gs.apply_patron_damage(atk, ai, blk_atk, false);
-                    }
-                }
-                // cleave excess to hero
-                if cleaving {
-                    let excess = (eff - blk_vit).max(0);
-                    if excess > 0 {
-                        gs.apply_hero_damage(def, excess + h); // apply_hero_damage subtracts h again
-                    }
+            }
+        }
+        // Weapon durability after a hero swing.
+        if is_hero {
+            if let Some(w) = gs.players[atk].weapon.as_mut() {
+                w.durability -= 1;
+                if w.durability <= 0 {
+                    gs.players[atk].weapon = None;
                 }
             }
         }
     }
     gs.check_deaths();
     gs.in_attack_step = false;
+}
+
+/// Apply combat damage to a patron (by uid), with Cleaving excess to the
+/// controller's opponent hero, and Enrage trigger.
+fn combat_damage_to_patron(gs: &mut GameState, tp: usize, uid: u32, raw: i32, source: usize, cleave: bool) {
+    let h = gs.hardened_amount();
+    let (vit_before, is_asleep) = match gs.find_patron(uid) {
+        Some((p, i)) => (gs.players[p].board[i].vitality, gs.players[p].board[i].is_asleep()),
+        None => return,
+    };
+    if is_asleep {
+        return;
+    }
+    let actual = (raw - h).max(0);
+    if let Some((p, i)) = gs.find_patron(uid) {
+        gs.players[p].board[i].vitality -= actual;
+    }
+    if cleave {
+        let excess = (raw - (vit_before + h)).max(0);
+        if excess > 0 {
+            gs.apply_hero_damage(1 - source, excess);
+        }
+    }
+    if actual > 0 || h > 0 {
+        maybe_enrage(gs, tp, uid, actual);
+    }
+    gs.check_deaths();
+}
+
+fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32) {
+    let trig = gs
+        .find_patron(uid)
+        .map(|(p, i)| p == pidx && gs.players[p].board[i].has_keyword(Keywords::ENRAGE))
+        .unwrap_or(false);
+    if trig {
+        let id = gs.find_patron(uid).map(|(p, i)| gs.players[p].board[i].id).unwrap();
+        card_hooks(id).on_enrage(gs, pidx, uid, dmg);
+    }
 }

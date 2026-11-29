@@ -90,6 +90,28 @@ pub trait Policy {
     fn discards(&self, _gs: &crate::state::GameState, _pidx: usize, _n: usize) -> Vec<usize> {
         Vec::new()
     }
+
+    /// Defender block assignment. Given attacker descriptors (uid, is_hero,
+    /// effective attack, keyword bits), return for each attacker index an
+    /// optional blocker patron uid. The engine validates legality.
+    fn choose_blocks(
+        &self,
+        _gs: &crate::state::GameState,
+        _pidx: usize,
+        _attackers: &[AttackerInfo],
+    ) -> Vec<Option<u32>> {
+        Vec::new()
+    }
+}
+
+/// Lightweight attacker descriptor passed to the defender's block decision.
+#[derive(Clone, Copy)]
+pub struct AttackerInfo {
+    pub uid: u32,
+    pub is_hero: bool,
+    pub attack: i32,
+    pub keywords: u16,
+    pub vitality: i32, // attacker's own vitality (0 for hero)
 }
 
 /// Which card a deck slot refers to, for deck specs coming from Python.
