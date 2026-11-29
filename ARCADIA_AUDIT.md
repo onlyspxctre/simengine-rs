@@ -45,3 +45,25 @@ Neither engine's Arcadia number is "truth". Python says 43.6%, Rust says ~90%,
 and the gap traces to agent behavior, not rules. The honest band for Arcadia
 under strong play is WIDE and unresolved; this is the kind of thing only human
 playtesters (or a much stronger, agent-agnostic solver) can settle.
+
+## v9/v10/v11 cross-version check (Control Arcadia avg WR)
+(Rust engine; rule-flags fixed at v11; Arcadia DECK list varies per preset.)
+
+| preset | Heuristic | Linear | FastFlatMC |
+|--------|-----------|--------|------------|
+| v9     | 56.6%     | 86.8%  | 72.5%      |
+| v10    | 56.6%     | 86.8%  | 72.5%      |
+| v11    | 42.6%     | 90.1%  | 72.0%      |
+
+Finding: Arcadia's strong-play dominance is NOT a v11 artifact. v9/v10 Arcadia
+(no Mana Slice package) already dominates under Linear (~87%) and FlatMC (~72%),
+essentially the same as v11. The v11 control additions changed WEAK-play Arcadia
+(heuristic 56.6 -> 42.6) more than strong-play Arcadia (barely moved).
+
+=> Arcadia's dominance under strong agents is deep and version-independent. Not
+   the v11 cards, not a single mis-implemented card, tracks the Rust agents'
+   disproportionate skill piloting Arcadia's control game. Reinforces: this is an
+   AGENT/eval characteristic (over-valuing defensive/control states), not an
+   engine-rules or card-balance problem. Refitting weights on Rust self-play
+   could change the number, but only toward the Rust-agent distribution, not
+   toward a validated truth.
