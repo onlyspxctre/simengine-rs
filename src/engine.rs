@@ -401,6 +401,16 @@ fn draw_phase(gs: &mut GameState, pidx: usize) {
         p.source_deck_remaining -= 1;
         p.sources_total += 1;
     }
+    // Lightning Arena: draw-phase damage/pay choice.
+    if gs.arena.as_ref().map(|a| a.name() == "Lightning").unwrap_or(false) && gs.winner.is_none() {
+        let hp = gs.players[pidx].vitality;
+        let can_pay2 = gs.can_pay(pidx, 0, 2);
+        if hp <= 10 && can_pay2 {
+            gs.pay_cost(pidx, 0, 2); // avoid the 2 damage when low
+        } else {
+            gs.apply_hero_damage(pidx, 2);
+        }
+    }
 }
 
 fn action_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
@@ -460,7 +470,12 @@ fn end_phase<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, a0: &A, a1: 
         gs.move_to_graveyard(pidx, CardInst { uid, id, owner: pidx, wither_penalty: 0 });
     }
     // Hand size enforcement.
-    let max_hand = 10;
+    // Hand size: 10 normally, or #sources under Warped Reality arena.
+    let max_hand = if gs.arena.as_ref().map(|a| a.name() == "Warped Reality").unwrap_or(false) {
+        gs.players[pidx].sources_total as usize
+    } else {
+        10
+    };
     if gs.players[pidx].hand.len() > max_hand {
         let n = gs.players[pidx].hand.len() - max_hand;
         let disc = if pidx == 0 {
@@ -491,11 +506,23 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
     for (i, c) in p.hand.iter().enumerate() {
+        let d = card_def(c.id);
+        // Displaced Warrior: alt-cast for 1Y + Slumber(3) is always offered when
+        // affordable, in addition to the normal 4-cost summon.
+        if d.name == "Displaced Warrior" {
+            if gs.can_pay(pidx, 1, 0) {
+                out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 1 });
+            }
+            let (col, gray) = gs.card_cost(pidx, c.id);
+            if gs.can_pay(pidx, col, gray) {
+                out.push(Action::play(i));
+            }
+            continue;
+        }
         let (col, gray) = gs.card_cost(pidx, c.id);
         if !gs.can_pay(pidx, col, gray) {
             continue;
         }
-        let d = card_def(c.id);
         // Targeted removal/damage spells: emit one action per legal enemy target.
         let needs_enemy_target = matches!(
             d.name,
@@ -578,13 +605,24 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                 return;
             }
             let c = gs.players[pidx].hand[hand_idx].clone();
+            let d = card_def(c.id);
+            // Displaced Warrior alt-cast: 1Y, summon asleep with Slumber(3).
+            if d.name == "Displaced Warrior" && alt_mode == 1 {
+                if !gs.can_pay(pidx, 1, 0) {
+                    return;
+                }
+                gs.pay_cost(pidx, 1, 0);
+                gs.players[pidx].hand.remove(hand_idx);
+                let uid = gs.summon_patron(pidx, c.id);
+                gs.grant_slumber(pidx, uid, 3);
+                return;
+            }
             let (col, gray) = gs.card_cost(pidx, c.id);
             if !gs.can_pay(pidx, col, gray) {
                 return;
             }
             gs.pay_cost(pidx, col, gray);
             gs.players[pidx].hand.remove(hand_idx);
-            let d = card_def(c.id);
             match d.kind {
                 Kind::Patron => {
                     gs.summon_patron(pidx, c.id);
@@ -592,10 +630,9 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                 }
                 Kind::Weapon => {
                     // Equip: destroy previous weapon, equip new.
-                    if gs.players[pidx].weapon.take().is_some() {
+                    if let Some(old) = gs.players[pidx].weapon.take() {
                         let uid = gs.new_uid();
-                        // previous weapon to graveyard handled minimally
-                        let _ = uid;
+                        gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
                     }
                     gs.players[pidx].weapon = Some(Weapon {
                         uid: c.uid,
@@ -653,6 +690,16 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                             gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
                         }
                         SpellSubtype::None => {
+                            // Manaborn Centipede: +1/+1 when a Corrupt spell is cast.
+                            if d.card_type.contains("Corrupt") {
+                                for pt in gs.players[pidx].board.iter_mut() {
+                                    if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
+                                        pt.plus_counters += 1;
+                                        pt.max_vitality += 1;
+                                        pt.vitality += 1;
+                                    }
+                                }
+                            }
                             card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
                             gs.move_to_graveyard(pidx, c);
                         }
@@ -1053,6 +1100,11 @@ fn check_sand_monster<A: Policy, B: Policy>(
     if card_def(spell_id).is_token {
         return false;
     }
+    // Sand Monster is Instant (base speed 2); Timeline Remnant/Shifting Entropy
+    // can slow it below interrupt speed, disabling it.
+    if gs.effective_speed(opp, 2) == 0 {
+        return false;
+    }
     let sm_id = match crate::registry::id_by_name("Sand Monster") {
         Some(x) => x,
         None => return false,
@@ -1094,6 +1146,10 @@ fn check_dispell<A: Policy, B: Policy>(
         Some(x) => x,
         None => return false,
     };
+    // Dispell is Fast (base 1); disabled if slowed to Slow by Timeline Remnant.
+    if gs.effective_speed(opp, 1) == 0 {
+        return false;
+    }
     let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == disp_id) {
         Some(p) => p,
         None => return false,

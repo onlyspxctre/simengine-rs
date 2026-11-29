@@ -462,3 +462,16 @@ impl CardHooks for ManabornCentipede {
     // "+1/+1 whenever you cast a Corrupt spell" is a passive trigger; wired in
     // the spell-cast path (engine checks Corrupt and buffs centipedes).
 }
+
+pub struct VengefulDragon;
+impl CardHooks for VengefulDragon {
+    fn cost_override(&self, gs: &GameState, pidx: usize) -> Option<(i32, i32)> {
+        let dragons_in_gy = gs.players[pidx]
+            .graveyard
+            .iter()
+            .filter(|c| c.def().is_dragon)
+            .count() as i32;
+        let gray = (20 - dragons_in_gy).max(0);
+        Some((0, gray))
+    }
+}

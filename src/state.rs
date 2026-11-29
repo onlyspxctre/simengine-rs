@@ -332,6 +332,33 @@ impl GameState {
             .any(|p| p.name() == "Timeline Remnant" && !p.is_asleep())
     }
 
+    pub fn count_shifting_entropy(&self, pidx: usize) -> i32 {
+        self.players[pidx].nodes.iter().filter(|n| n.name() == "Shifting Entropy").count() as i32
+    }
+
+    /// Effective speed of a spell cast by `pidx` with the given base speed,
+    /// accounting for Timeline Remnant (opponent -> everything Slow) and
+    /// Shifting Entropy (your Slow->Fast; opp Instant->Fast, Fast->Slow).
+    /// Returns 0=Slow, 1=Fast, 2=Instant.
+    pub fn effective_speed(&self, pidx: usize, base: u8) -> u8 {
+        let opp = 1 - pidx;
+        if self.has_timeline_remnant(opp) {
+            return 0; // Slow
+        }
+        let mut spd = base;
+        if self.count_shifting_entropy(opp) > 0 {
+            if spd == 2 {
+                spd = 1;
+            } else if spd == 1 {
+                spd = 0;
+            }
+        }
+        if self.count_shifting_entropy(pidx) > 0 && spd == 0 {
+            spd = 1;
+        }
+        spd
+    }
+
     pub fn find_patron(&self, uid: u32) -> Option<(usize, usize)> {
         for pidx in 0..2 {
             if let Some(i) = self.players[pidx].board.iter().position(|p| p.uid == uid) {

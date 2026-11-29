@@ -41,6 +41,7 @@ static ENTROPIC: EntropicReversal = EntropicReversal;
 static SCHOLAR: ScholarOfArcadia = ScholarOfArcadia;
 static CLAIRVOYANT: ClairvoyantMage = ClairvoyantMage;
 static CENTIPEDE: ManabornCentipede = ManabornCentipede;
+static VENGEFUL: VengefulDragon = VengefulDragon;
 
 /// Compact constructor with sensible defaults; override via the struct-update
 /// syntax at each call site for the few non-default fields.
@@ -103,7 +104,7 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { attack: 1, vitality: 4, ..base(4, "Chromatic Golem", Neutral, Patron, 0, 3, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 3, vitality: 7, ..base(5, "Ogre of the Acre", Neutral, Patron, 0, 5, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 6, vitality: 7, ..base(6, "Rockfaced Troll", Neutral, Patron, 0, 6, Slow) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 8, vitality: 8, is_dragon: true, ..base(7, "Vengeful Dragon", Neutral, Patron, 0, 20, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 8, vitality: 8, is_dragon: true, ..base(7, "Vengeful Dragon", Neutral, Patron, 0, 20, Slow) }, hooks: &VENGEFUL },
 
     // --- Tokens ---
     CardEntry { def: CardDef { attack: 1, vitality: 1, keywords: Keywords(HASTE | FS | EVA), is_token: true, ..base(8, "The Grim Reaper", Neutral, Patron, 0, 0, Slow) }, hooks: &VANILLA },
