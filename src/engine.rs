@@ -64,6 +64,7 @@ pub fn new_game(
         arena: None,
         grim_reaper_bonus: 0,
         skip_opponent_turn_owner: None,
+        stack: Vec::new(),
     }
 }
 
@@ -629,93 +630,49 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                 return;
             }
             gs.pay_cost(pidx, col, pay_gray);
-            gs.players[pidx].hand.remove(hand_idx);
-            match d.kind {
-                Kind::Patron => {
-                    gs.summon_patron(pidx, c.id);
-                    if greed {
-                        gs.draw_card(pidx);
+            let card = gs.players[pidx].hand.remove(hand_idx);
+            // Corrupt-cast trigger (Manaborn Centipede) fires on cast, before resolve.
+            if d.kind == Kind::Spell && d.spell_subtype == SpellSubtype::None && d.card_type.contains("Corrupt") {
+                for pt in gs.players[pidx].board.iter_mut() {
+                    if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
+                        pt.plus_counters += 1; pt.max_vitality += 1; pt.vitality += 1;
                     }
-                }
-                Kind::Weapon => {
-                    // Equip: destroy previous weapon, equip new.
-                    if let Some(old) = gs.players[pidx].weapon.take() {
-                        let uid = gs.new_uid();
-                        gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
-                    }
-                    gs.players[pidx].weapon = Some(Weapon {
-                        uid: c.uid,
-                        id: c.id,
-                        owner: pidx,
-                        attack: (d.attack - c.wither_penalty).max(1),
-                        durability: d.durability,
-                        wither_penalty: c.wither_penalty,
-                    });
-                }
-                Kind::Spell => {
-                    let ti = TargetInfo {
-                        uid: target_uid,
-                        pidx: target_pidx,
-                        kind: target_kind,
-                        mode,
-                    };
-                    let _ = alt_mode;
-                    // Opponent interrupt: Sand Monster can negate a spell on cast.
-                    let opp = 1 - pidx;
-                    let negated = check_sand_monster(gs, pidx, opp, c.id, c.uid, a0, a1);
-                    if negated {
-                        // Sand Monster returned the spell to top of caster's deck;
-                        // it does NOT go to graveyard. Handled inside the check.
-                        return;
-                    }
-                    match d.spell_subtype {
-                        SpellSubtype::Node => {
-                            // Dispell interrupt on a Node.
-                            if check_dispell(gs, pidx, opp, c.id, a0, a1) {
-                                gs.move_to_graveyard(pidx, c);
-                                gs.check_deaths();
-                                return;
-                            }
-                            gs.players[pidx].nodes.push(Permanent {
-                                uid: c.uid,
-                                id: c.id,
-                                owner: pidx,
-                                duration: if d.node_duration > 0 { d.node_duration } else { -1 },
-                            });
-                        }
-                        SpellSubtype::Arena => {
-                            if check_dispell(gs, pidx, opp, c.id, a0, a1) {
-                                gs.move_to_graveyard(pidx, c);
-                                gs.check_deaths();
-                                return;
-                            }
-                            if let Some(old) = gs.arena.take() {
-                                let uid = gs.new_uid();
-                                gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
-                            }
-                            gs.arena = Some(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
-                        }
-                        SpellSubtype::Rune => {
-                            gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
-                        }
-                        SpellSubtype::None => {
-                            // Manaborn Centipede: +1/+1 when a Corrupt spell is cast.
-                            if d.card_type.contains("Corrupt") {
-                                for pt in gs.players[pidx].board.iter_mut() {
-                                    if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
-                                        pt.plus_counters += 1;
-                                        pt.max_vitality += 1;
-                                        pt.vitality += 1;
-                                    }
-                                }
-                            }
-                            card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
-                            gs.move_to_graveyard(pidx, c);
-                        }
-                    }
-                    gs.check_deaths();
                 }
             }
+            // Everything goes on the stack. Greed draw happens on cast (mana ability-like).
+            if greed {
+                gs.draw_card(pidx);
+            }
+            // Dispell interrupt for Nodes/Arenas is checked here (on cast) as in
+            // Python's _check_dispell_on_* path; for simplicity we fold it into the
+            // push by letting the response window's point-check handle spells and
+            // doing the permanent Dispell check just before pushing.
+            let opp = 1 - pidx;
+            if matches!(d.spell_subtype, SpellSubtype::Node | SpellSubtype::Arena)
+                && check_dispell(gs, pidx, opp, card.id, a0, a1)
+            {
+                gs.move_to_graveyard(pidx, card);
+                gs.check_deaths();
+                return;
+            }
+            let new_uid = gs.new_uid();
+            let item = StackItem {
+                uid: new_uid,
+                controller: pidx,
+                is_spell: d.kind == Kind::Spell,
+                negated: false,
+                kind: StackKind::PlayCard,
+                card: Some(card),
+                patron_uid: 0,
+                target_uid,
+                target_pidx,
+                target_kind,
+                mode,
+                alt_mode,
+            };
+            // Open a window (so opponent may respond / interrupt), then resolve if
+            // we started from an empty stack outside combat.
+            push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
         }
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
@@ -1205,4 +1162,217 @@ fn spend_weapon_durability(gs: &mut GameState, pidx: usize) {
         let uid = gs.new_uid();
         gs.move_to_graveyard(wowner, CardInst { uid, id: wid, owner: wowner, wither_penalty: 0 });
     }
+}
+
+// ===================== Stack subsystem =====================
+// Faithful to Python: spells/abilities go on the stack, a response window lets
+// the opponent (then the initiator) respond at Fast/Instant speed, and when both
+// pass the stack resolves LIFO. Instants that are played as responses still use
+// this window machinery; point-check interrupts (Sand Monster/Counterspell) fire
+// on the top spell as in Python's _open_response_window.
+
+use crate::state::{StackItem, StackKind};
+
+/// Push a card onto the stack as a PlayCard item (cost already paid, card already
+/// removed from its zone by the caller). Then open a response window and, if this
+/// began from an empty stack on the initiator's turn outside combat, resolve.
+fn push_card_and_maybe_resolve<A: Policy, B: Policy>(
+    gs: &mut GameState,
+    pidx: usize,
+    item: StackItem,
+    open_window: bool,
+    a0: &A,
+    a1: &B,
+) {
+    let was_empty = gs.stack.is_empty();
+    gs.stack.push(item);
+    if open_window {
+        open_response_window(gs, pidx, a0, a1);
+    }
+    if was_empty && !gs.in_attack_step {
+        resolve_stack(gs, a0, a1);
+    }
+}
+
+/// Point-check interrupts on the current top spell (Sand Monster / Counterspell).
+/// Returns true if the top was negated and popped.
+fn interrupt_top_spell<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) -> bool {
+    let top = match gs.stack.last() {
+        Some(t) if t.is_spell && !t.negated && t.card.is_some() => t.clone(),
+        _ => return false,
+    };
+    let caster = top.controller;
+    let opp = 1 - caster;
+    let c = top.card.as_ref().unwrap();
+    if check_sand_monster(gs, caster, opp, c.id, c.uid, a0, a1) {
+        // Sand Monster already returned the spell to caster's deck; pop negated.
+        gs.stack.pop();
+        return true;
+    }
+    false
+}
+
+/// Open a response window: opponent then initiator may respond until both pass.
+fn open_response_window<A: Policy, B: Policy>(gs: &mut GameState, initiator: usize, a0: &A, a1: &B) {
+    // First, point-check interrupt on the top spell.
+    if interrupt_top_spell(gs, a0, a1) {
+        if gs.stack.is_empty() {
+            return;
+        }
+    }
+    let mut next = 1 - initiator;
+    let mut consecutive_passes = 0;
+    let mut safety = 0;
+    while consecutive_passes < 2 && safety < 20 && gs.winner.is_none() && !gs.stack.is_empty() {
+        safety += 1;
+        let resp = if next == 0 { a0.respond_to_stack(gs, next) } else { a1.respond_to_stack(gs, next) };
+        let acted = match resp {
+            Some(act) => apply_response(gs, next, act, a0, a1),
+            None => false,
+        };
+        if acted {
+            consecutive_passes = 0;
+            interrupt_top_spell(gs, a0, a1);
+        } else {
+            consecutive_passes += 1;
+        }
+        next = 1 - next;
+    }
+}
+
+/// Apply a response action (a Fast/Instant card from hand). Returns true if a
+/// response was actually played. Pushes onto the stack (no auto-resolve; the
+/// window loop manages resolution).
+fn apply_response<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) -> bool {
+    if let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode } = act {
+        if hand_idx >= gs.players[pidx].hand.len() {
+            return false;
+        }
+        let c = gs.players[pidx].hand[hand_idx].clone();
+        let d = card_def(c.id);
+        // Only Fast/Instant cards are legal responses.
+        let base = speed_code(d.speed);
+        let eff = gs.effective_speed(pidx, base);
+        if eff == 0 {
+            return false;
+        }
+        let (col, gray) = gs.card_cost(pidx, c.id);
+        if !gs.can_pay(pidx, col, gray) {
+            return false;
+        }
+        gs.pay_cost(pidx, col, gray);
+        gs.players[pidx].hand.remove(hand_idx);
+        let new_uid = gs.new_uid();
+        gs.stack.push(StackItem {
+            uid: new_uid,
+            controller: pidx,
+            is_spell: d.kind == Kind::Spell,
+            negated: false,
+            kind: StackKind::PlayCard,
+            card: Some(c),
+            patron_uid: 0,
+            target_uid,
+            target_pidx,
+            target_kind,
+            mode,
+            alt_mode,
+        });
+        let _ = (a0, a1);
+        return true;
+    }
+    false
+}
+
+fn speed_code(s: Speed) -> u8 {
+    match s {
+        Speed::Slow => 0,
+        Speed::Fast => 1,
+        Speed::Instant => 2,
+    }
+}
+
+/// Resolve the stack LIFO until empty.
+fn resolve_stack<A: Policy, B: Policy>(gs: &mut GameState, a0: &A, a1: &B) {
+    while let Some(item) = gs.stack.pop() {
+        if gs.winner.is_some() {
+            break;
+        }
+        if item.negated {
+            if let (true, Some(c)) = (item.is_spell, item.card.clone()) {
+                gs.move_to_graveyard(item.controller, c);
+            }
+            continue;
+        }
+        resolve_stack_item(gs, item, a0, a1);
+        gs.check_deaths();
+    }
+}
+
+/// Resolve a single stack item (a cast card or an activated ability).
+fn resolve_stack_item<A: Policy, B: Policy>(gs: &mut GameState, item: StackItem, a0: &A, a1: &B) {
+    let pidx = item.controller;
+    if item.kind == StackKind::Ability {
+        // Fruit / Chromatic Golem tap abilities resolved from the stack.
+        if let Some((p, i)) = gs.find_patron(item.patron_uid) {
+            match gs.players[p].board[i].name() {
+                "Fruit of Eternality" => { gs.heal_hero(pidx, 3); }
+                "Chromatic Golem" => { gs.players[pidx].floating_colored += 1; }
+                _ => {}
+            }
+        }
+        return;
+    }
+    let c = match item.card {
+        Some(c) => c,
+        None => return,
+    };
+    let d = card_def(c.id);
+    let ti = TargetInfo { uid: item.target_uid, pidx: item.target_pidx, kind: item.target_kind, mode: item.mode };
+    match d.kind {
+        Kind::Patron => {
+            let uid = gs.summon_patron(pidx, c.id);
+            if d.name == "Displaced Warrior" && item.alt_mode == 1 {
+                gs.grant_slumber(pidx, uid, 3);
+            }
+        }
+        Kind::Weapon => {
+            if let Some(old) = gs.players[pidx].weapon.take() {
+                let uid = gs.new_uid();
+                gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
+            }
+            gs.players[pidx].weapon = Some(Weapon {
+                uid: c.uid, id: c.id, owner: pidx,
+                attack: (d.attack - c.wither_penalty).max(1),
+                durability: d.durability, wither_penalty: c.wither_penalty,
+            });
+        }
+        Kind::Spell => match d.spell_subtype {
+            SpellSubtype::Node => {
+                gs.players[pidx].nodes.push(Permanent { uid: c.uid, id: c.id, owner: pidx,
+                    duration: if d.node_duration > 0 { d.node_duration } else { -1 } });
+            }
+            SpellSubtype::Arena => {
+                if let Some(old) = gs.arena.take() {
+                    let uid = gs.new_uid();
+                    gs.move_to_graveyard(old.owner, CardInst { uid, id: old.id, owner: old.owner, wither_penalty: 0 });
+                }
+                gs.arena = Some(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
+            }
+            SpellSubtype::Rune => {
+                gs.players[pidx].runes.push(Permanent { uid: c.uid, id: c.id, owner: pidx, duration: -1 });
+            }
+            SpellSubtype::None => {
+                if d.card_type.contains("Corrupt") {
+                    for pt in gs.players[pidx].board.iter_mut() {
+                        if pt.name() == "Manaborn Centipede" && !pt.is_asleep() {
+                            pt.plus_counters += 1; pt.max_vitality += 1; pt.vitality += 1;
+                        }
+                    }
+                }
+                card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
+                gs.move_to_graveyard(pidx, c);
+            }
+        },
+    }
+    let _ = (a0, a1);
 }

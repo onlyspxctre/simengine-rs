@@ -116,6 +116,13 @@ pub trait Policy {
     fn cast_dispell(&self, _gs: &crate::state::GameState, _pidx: usize, _name: &str) -> bool {
         false
     }
+
+    /// Response window: with something on the stack, optionally play a Fast/
+    /// Instant response. Return Some(action) to respond, None to pass. Called
+    /// repeatedly until both players pass. The action is validated by the engine.
+    fn respond_to_stack(&self, _gs: &crate::state::GameState, _pidx: usize) -> Option<Action> {
+        None
+    }
 }
 
 /// Lightweight attacker descriptor passed to the defender's block decision.

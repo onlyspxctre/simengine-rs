@@ -301,7 +301,30 @@ pub struct GameState {
     pub arena: Option<Permanent>,
     pub grim_reaper_bonus: i32,
     pub skip_opponent_turn_owner: Option<usize>,
-    // stat counters kept minimal for parity on outcomes
+    pub stack: Vec<StackItem>,
+}
+
+/// An item on the stack: a spell/permanent being cast, or an activated ability.
+#[derive(Clone)]
+pub struct StackItem {
+    pub uid: u32,
+    pub controller: usize,
+    pub is_spell: bool,
+    pub negated: bool,
+    pub kind: StackKind,
+    pub card: Option<CardInst>,
+    pub patron_uid: u32,       // for Ability items
+    pub target_uid: u32,
+    pub target_pidx: i32,
+    pub target_kind: u8,
+    pub mode: u8,
+    pub alt_mode: u8,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum StackKind {
+    PlayCard,
+    Ability,
 }
 
 impl GameState {

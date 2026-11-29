@@ -241,6 +241,50 @@ impl Policy for HeuristicPolicy {
     fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {
         matches!(name, "The Godrays" | "Shifting Entropy" | "Warped Reality" | "Lightning")
     }
+
+    fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+        // On the opponent's turn (we're not active), use a Fast/Instant removal
+        // from hand on their best threat, if we have one affordable. This is the
+        // decoupled analogue of Python's respond_to_stack opp-turn removal.
+        let opp = 1 - pidx;
+        // only respond on opponent's turn (our own-turn plays go through the main loop)
+        if gs.active_player == pidx {
+            return None;
+        }
+        // Find a Fast/Instant removal spell we can cast and a good enemy target.
+        let best_target = gs.players[opp]
+            .board
+            .iter()
+            .filter(|p| !p.is_asleep() && p.can_be_targeted_by_spell(false))
+            .max_by_key(|p| p.current_attack(gs) * 2 + p.vitality)
+            .map(|p| (p.uid, p.vitality, p.current_attack(gs)));
+        for (i, c) in gs.players[pidx].hand.iter().enumerate() {
+            let d = card_def(c.id);
+            let base = match d.speed { Speed::Slow => 0u8, Speed::Fast => 1, Speed::Instant => 2 };
+            if gs.effective_speed(pidx, base) == 0 {
+                continue; // not fast enough to respond
+            }
+            let (col, gray) = gs.card_cost(pidx, c.id);
+            if !gs.can_pay(pidx, col, gray) {
+                continue;
+            }
+            // Only respond with worthwhile removal on a real threat.
+            if let Some((tuid, tvit, tatk)) = best_target {
+                let h = gs.hardened_amount();
+                let kills = match d.name {
+                    "Flame Spear" => (6 - h).max(0) >= tvit,
+                    "Mana Slice" => (2 - h).max(0) >= tvit,
+                    "Banish" => true,
+                    "Decapitate" => false, // needs damaged; skip in response for simplicity
+                    _ => false,
+                };
+                if kills && tatk >= 2 {
+                    return Some(Action::play_target(i, tuid));
+                }
+            }
+        }
+        None
+    }
 }
 
 /// LinearAgent: scores actions; fits the decoupled interface naturally.
