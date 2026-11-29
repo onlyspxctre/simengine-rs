@@ -246,12 +246,16 @@ impl CardHooks for EternalSlumber {
 
 pub struct ManaSlice;
 impl CardHooks for ManaSlice {
-    fn on_resolve(&self, gs: &mut GameState, _pidx: usize, _uid: u32, t: TargetInfo) {
-        // 2 damage to a patron. (Out-of-turn mana refund is a nuance omitted.)
+    fn on_resolve(&self, gs: &mut GameState, pidx: usize, _uid: u32, t: TargetInfo) {
+        // Deal 2 to a patron; if cast out of your turn, restore 1 blue mana
+        // (matches card_game.tex + Python engine).
         if let Some((tp, i)) = board_idx(gs, t.uid) {
             if gs.players[tp].board[i].can_be_targeted_by_spell(false) {
                 gs.apply_patron_damage(tp, i, 2, false);
             }
+        }
+        if gs.active_player != pidx {
+            gs.players[pidx].floating_colored += 1;
         }
     }
 }
