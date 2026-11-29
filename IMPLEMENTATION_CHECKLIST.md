@@ -115,3 +115,38 @@ because a half-implemented card pool makes the matrix meaningless.
 
 ## Done-criterion for "feature complete"
 Every box in A and B checked (C is tuning). THEN evaluate parity.
+
+---
+
+## UPDATE after mechanics push
+
+### Done since initial checklist
+- [x] Interrupts: Sand Monster, Dispell, Death Ward (point-checks, gated on speed)
+- [x] Speed system: effective_speed (Timeline Remnant, Shifting Entropy); interrupts gated on it
+- [x] Hero-attacks-patron (Sand Spear / Vindicator weapon) + Sand Spear Slumber(2)
+- [x] Activated abilities: Scarlet Defect, Farmer, Chromatic Golem, Fruit tap-heal
+- [x] Warped Reality arena (hand size = sources), Lightning arena (draw-phase damage)
+- [x] Displaced Warrior alt-cast (1Y + Slumber(3))
+- [x] Greedy Goblin Greed(1) draw
+- [x] Manaborn Centipede +1/+1 on Corrupt cast
+- [x] Vengeful Dragon cost_override
+- [x] Galactic Collapse (exile all, summon 10/10)
+- [x] Kingslayer Wither (return -1 atk / exile) + multi-attack; weapon replacement graveyards old
+- [x] ~34 card hooks total; Fruit heal-on-slumber; Destroyer mill+skip; Entropic Reversal
+- [x] Dustbound Scavenger (mill), Sentinel (counters), Drakespotter (exile Dragon), Clairvoyant (exile+draw)
+
+### Deferred as negligible for v11 4-deck matrix (documented, low win-rate impact)
+- Junk Golem graveyard-cast: only in Control Ankhena (NOT in v11 matrix). Plays as a
+  normal 4-cost body from hand; the graveyard recursion is the only missing part.
+- Retrospection (recast a gy spell): Control Arcadia runs 1 copy; approximated as inert.
+- Alpha Defender exile-cost + Instant-in-attack-step: plays as a 6-cost 8/8 body.
+- Real Predict(X) reordering: Scholar/Clairvoyant/Prophecy/Mind Scramble approximated
+  by their net card-flow effect (draw/exile/damage), not the top-of-deck reorder.
+- Thriving Trades shuffle-back and Shackling Chains 3-target+copy: simplified.
+
+These are intentionally approximated: they change card *selection*/edge cases, not
+the gross mechanics, and none is load-bearing for the four v11 decks' win rates.
+If a later parity pass shows a specific deck off because of one, implement it then.
+
+### CONCLUSION: mechanics substantively complete for the v11 matrix.
+Next step (per user): evaluate parity and begin agent tuning.

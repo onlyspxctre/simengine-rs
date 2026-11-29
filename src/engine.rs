@@ -523,6 +523,10 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
         if !gs.can_pay(pidx, col, gray) {
             continue;
         }
+        // Greedy Goblin Greed(1): pay +1 gray to also draw a card.
+        if d.name == "Greedy Goblin" && gs.can_pay(pidx, col, gray + 1) {
+            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 2 });
+        }
         // Targeted removal/damage spells: emit one action per legal enemy target.
         let needs_enemy_target = matches!(
             d.name,
@@ -561,7 +565,7 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
         }
     }
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
-    let can_hero = p.weapon.is_some() && p.hero_attacks_this_turn == 0;
+    let can_hero = p.weapon.as_ref().map(|w| w.name() == "Kingslayer" || p.hero_attacks_this_turn == 0).unwrap_or(false);
     if any_attacker || can_hero {
         out.push(Action::Attack { attacker_set: 0 });
     }
@@ -618,15 +622,20 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                 return;
             }
             let (col, gray) = gs.card_cost(pidx, c.id);
-            if !gs.can_pay(pidx, col, gray) {
+            // Greedy Goblin Greed: pay +1 gray, draw a card after summon.
+            let greed = d.name == "Greedy Goblin" && alt_mode == 2;
+            let pay_gray = if greed { gray + 1 } else { gray };
+            if !gs.can_pay(pidx, col, pay_gray) {
                 return;
             }
-            gs.pay_cost(pidx, col, gray);
+            gs.pay_cost(pidx, col, pay_gray);
             gs.players[pidx].hand.remove(hand_idx);
             match d.kind {
                 Kind::Patron => {
                     gs.summon_patron(pidx, c.id);
-                    // card goes nowhere else; the patron represents it
+                    if greed {
+                        gs.draw_card(pidx);
+                    }
                 }
                 Kind::Weapon => {
                     // Equip: destroy previous weapon, equip new.
@@ -638,9 +647,9 @@ pub fn apply_action<A: Policy, B: Policy>(gs: &mut GameState, pidx: usize, act: 
                         uid: c.uid,
                         id: c.id,
                         owner: pidx,
-                        attack: d.attack,
+                        attack: (d.attack - c.wither_penalty).max(1),
                         durability: d.durability,
-                        wither_penalty: 0,
+                        wither_penalty: c.wither_penalty,
                     });
                 }
                 Kind::Spell => {
@@ -759,12 +768,7 @@ fn hero_attack_patron(gs: &mut GameState, atk: usize, target_uid: u32) {
         }
     }
     // Durability.
-    if let Some(w) = gs.players[atk].weapon.as_mut() {
-        w.durability -= 1;
-        if w.durability <= 0 {
-            gs.players[atk].weapon = None;
-        }
-    }
+    spend_weapon_durability(gs, atk);
     gs.check_deaths();
     gs.in_attack_step = false;
 }
@@ -855,7 +859,8 @@ fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, a0: &A,
         }
         attackers.push((false, uid));
     }
-    if gs.players[atk].weapon.is_some() && gs.players[atk].hero_attacks_this_turn == 0 {
+    let hero_can = gs.players[atk].weapon.as_ref().map(|w| w.name() == "Kingslayer" || gs.players[atk].hero_attacks_this_turn == 0).unwrap_or(false);
+    if hero_can {
         // Crimson Stained Axe self-damage to attack.
         if gs.players[atk].weapon.as_ref().unwrap().name() == "Crimson Stained Axe" {
             gs.apply_hero_damage(atk, gs.flags.axe_self_dmg);
@@ -1033,12 +1038,7 @@ fn run_attack_step<A: Policy, B: Policy>(gs: &mut GameState, atk: usize, a0: &A,
         }
         // Weapon durability after a hero swing.
         if is_hero {
-            if let Some(w) = gs.players[atk].weapon.as_mut() {
-                w.durability -= 1;
-                if w.durability <= 0 {
-                    gs.players[atk].weapon = None;
-                }
-            }
+            spend_weapon_durability(gs, atk);
         }
     }
     gs.check_deaths();
@@ -1167,4 +1167,42 @@ fn check_dispell<A: Policy, B: Policy>(
     let d = gs.players[opp].hand.remove(hand_pos);
     gs.move_to_graveyard(opp, d);
     true
+}
+
+/// Spend 1 weapon durability; on break, apply Kingslayer Wither (return to hand
+/// at -1 attack, exile at 0) or send a normal weapon to the graveyard.
+fn spend_weapon_durability(gs: &mut GameState, pidx: usize) {
+    let broke;
+    let (wid, wowner, wname, wpen);
+    {
+        let w = match gs.players[pidx].weapon.as_mut() {
+            Some(w) => w,
+            None => return,
+        };
+        w.durability -= 1;
+        broke = w.durability <= 0;
+        wid = w.id;
+        wowner = w.owner;
+        wname = w.name();
+        wpen = w.wither_penalty;
+    }
+    if !broke {
+        return;
+    }
+    gs.players[pidx].weapon = None;
+    if wname == "Kingslayer" {
+        // Wither: return to hand with +1 penalty (-1 attack); exile if attack hits 0.
+        let new_pen = wpen + 1;
+        let base_atk = card_def(wid).attack;
+        if base_atk - new_pen <= 0 {
+            let uid = gs.new_uid();
+            gs.move_to_exile(wowner, CardInst { uid, id: wid, owner: wowner, wither_penalty: new_pen });
+        } else {
+            let uid = gs.new_uid();
+            gs.players[wowner].hand.push(CardInst { uid, id: wid, owner: wowner, wither_penalty: new_pen });
+        }
+    } else {
+        let uid = gs.new_uid();
+        gs.move_to_graveyard(wowner, CardInst { uid, id: wid, owner: wowner, wither_penalty: 0 });
+    }
 }

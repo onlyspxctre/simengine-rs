@@ -42,6 +42,7 @@ static SCHOLAR: ScholarOfArcadia = ScholarOfArcadia;
 static CLAIRVOYANT: ClairvoyantMage = ClairvoyantMage;
 static CENTIPEDE: ManabornCentipede = ManabornCentipede;
 static VENGEFUL: VengefulDragon = VengefulDragon;
+static GALACTIC: GalacticCollapse = GalacticCollapse;
 
 /// Compact constructor with sensible defaults; override via the struct-update
 /// syntax at each call site for the few non-default fields.
@@ -172,7 +173,7 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { spell_subtype: SpellSubtype::Arena, ..base(56, "Lightning", Arcadia, Spell, 5, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { card_type: "Corrupt", ..base(57, "Banish", Arcadia, Spell, 3, 2, Fast) }, hooks: &BANISH },
     CardEntry { def: CardDef { card_type: "Celestial", ..base(58, "Meteor Shower", Arcadia, Spell, 7, 0, Slow) }, hooks: &METEOR },
-    CardEntry { def: CardDef { card_type: "Celestial", ..base(59, "Galactic Collapse", Arcadia, Spell, 10, 0, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { card_type: "Celestial", ..base(59, "Galactic Collapse", Arcadia, Spell, 10, 0, Slow) }, hooks: &GALACTIC },
 
     // --- Arcadia patrons ---
     CardEntry { def: CardDef { attack: 1, vitality: 1, ..base(60, "Scholar of Arcadia", Arcadia, Patron, 1, 0, Slow) }, hooks: &SCHOLAR },

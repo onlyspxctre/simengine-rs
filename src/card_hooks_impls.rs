@@ -475,3 +475,27 @@ impl CardHooks for VengefulDragon {
         Some((0, gray))
     }
 }
+
+pub struct GalacticCollapse;
+impl CardHooks for GalacticCollapse {
+    fn on_resolve(&self, gs: &mut GameState, pidx: usize, _uid: u32, _t: TargetInfo) {
+        // Exile all other patrons, summon a 10/10 Can't Block for the caster.
+        for oidx in 0..2 {
+            // exile all (tokens just vanish; non-tokens to exile)
+            let patrons: Vec<CardInst> = gs.players[oidx]
+                .board
+                .drain(..)
+                .map(|p| CardInst { uid: p.uid, id: p.id, owner: p.owner, wither_penalty: 0 })
+                .collect();
+            for c in patrons {
+                if !c.def().is_token {
+                    gs.move_to_exile(c.owner, c);
+                }
+            }
+        }
+        if let Some(id) = crate::registry::id_by_name("Cosmic Eradicator") {
+            gs.summon_patron(pidx, id);
+            // summon_patron sets summoning_sick; Cosmic Eradicator has no Haste, correct.
+        }
+    }
+}
