@@ -75,14 +75,8 @@ impl FastFlatMcPolicy {
         }
         wins as f32 / self.rollouts as f32
     }
-}
 
-impl Policy for FastFlatMcPolicy {
-    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
-        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
-    }
-
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+    fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;
         }
@@ -123,6 +117,16 @@ impl Policy for FastFlatMcPolicy {
             }
         }
         best_i
+    }
+}
+
+impl Policy for FastFlatMcPolicy {
+    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
+        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
+    }
+
+    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
     }
 
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {

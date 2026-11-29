@@ -8,7 +8,7 @@
 
 use crate::action::{Action, AttackerInfo, ExileCost, Policy};
 use crate::card_hooks_impls::FLAME_SPEAR_DAMAGE;
-use crate::engine::legal_actions;
+use crate::engine::{apply_action_eval, legal_actions};
 use crate::registry::card_def;
 use crate::state::GameState;
 use crate::types::*;
@@ -307,22 +307,59 @@ fn attack_value(gs: &GameState, pidx: usize) -> f32 {
     v
 }
 
-/// HeuristicAgent: greedily take the highest-value legal action, pass if nothing
-/// scores above a small threshold (so it doesn't attack into bad trades).
+/// Resolve each root candidate with the same one-step model used by Linear.
+/// A modeled win outranks the policy's score; a modeled loss is never passed
+/// to its scorer or rollout search. This doesn't predict unseen responses and
+/// doesn't change which actions are legal in the engine.
+pub(crate) fn with_terminal_guard(
+    gs: &GameState, pidx: usize, actions: &[Action], choose: impl FnOnce(&[Action]) -> usize,
+) -> usize {
+    // The main-phase engine always offers Pass at index zero.
+    if actions.len() <= 1 { return 0; }
+    let mut safe = Vec::with_capacity(actions.len());
+    for (i, &action) in actions.iter().enumerate() {
+        if action != Action::Pass {
+            let mut sim = gs.clone();
+            apply_action_eval(&mut sim, pidx, action);
+            match sim.winner {
+                Some(winner) if winner == pidx => return i,
+                Some(_) => continue,
+                None => {}
+            }
+        }
+        safe.push(i);
+    }
+    if safe.len() == actions.len() {
+        return choose(actions);
+    }
+    if safe.len() <= 1 {
+        return safe.first().copied().unwrap_or(0);
+    }
+    let candidates: Vec<Action> = safe.iter().map(|&i| actions[i]).collect();
+    safe[choose(&candidates)]
+}
+
+/// Rank already-vetted root moves. Also used by rollout agents for their
+/// heuristic baseline, so they don't run the terminal check twice.
+pub(crate) fn heuristic_choice(gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+    let mut best = 0usize; // Pass
+    let mut best_v = 0.01f32; // tiny threshold above Pass
+    for (i, a) in actions.iter().enumerate() {
+        let v = action_value(gs, pidx, a);
+        if v > best_v {
+            best_v = v;
+            best = i;
+        }
+    }
+    best
+}
+
+/// HeuristicAgent: greedily take the highest-value non-losing move.
 pub struct HeuristicPolicy;
 
 impl Policy for HeuristicPolicy {
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        let mut best = 0usize; // Pass
-        let mut best_v = 0.01f32; // tiny threshold above Pass
-        for (i, a) in actions.iter().enumerate() {
-            let v = action_value(gs, pidx, a);
-            if v > best_v {
-                best_v = v;
-                best = i;
-            }
-        }
-        best
+        with_terminal_guard(gs, pidx, actions, |safe| heuristic_choice(gs, pidx, safe))
     }
 
     fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {

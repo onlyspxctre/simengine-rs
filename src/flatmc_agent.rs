@@ -71,14 +71,8 @@ impl FlatMcPolicy {
         }
         wins as f32 / self.rollouts as f32
     }
-}
 
-impl Policy for FlatMcPolicy {
-    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
-        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
-    }
-
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+    fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;
         }
@@ -86,8 +80,7 @@ impl Policy for FlatMcPolicy {
         // Rank candidates cheaply by the heuristic, evaluate only the top_k (plus
         // the Pass/finish option). This bounds cost on wide-candidate turns while
         // keeping the strong candidates, mirroring Python FlatMC's top_k.
-        let h = HeuristicPolicy;
-        let top = h.choose_action(gs, pidx, actions);
+        let top = crate::agents::heuristic_choice(gs, pidx, actions);
         let top_wr = self.evaluate(gs, pidx, Some(actions[top]), &mut rng);
         let mut best_i = top;
         let mut best_wr = top_wr;
@@ -123,6 +116,16 @@ impl Policy for FlatMcPolicy {
             }
         }
         best_i
+    }
+}
+
+impl Policy for FlatMcPolicy {
+    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
+        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
+    }
+
+    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
     }
 
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {

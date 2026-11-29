@@ -592,6 +592,110 @@ mod rules {
         assert_eq!(gs.players[0].graveyard[0].uid, axe);
     }
 
+    fn built_in_policies() -> [Box<dyn Policy>; 7] {
+        use crate::{agents::HeuristicPolicy, fastflatmc_agent::FastFlatMcPolicy,
+                    flatmc_agent::FlatMcPolicy, linear_agent::LinearPolicy, mcts_agent::MctsPolicy,
+                    wideflatmc_agent::WideFlatMcPolicy};
+        [Box::new(HeuristicPolicy), Box::new(LinearPolicy { weights: [0.0; 21] }),
+         Box::new(MctsPolicy::default()), Box::new(FlatMcPolicy::default()),
+         Box::new(FastFlatMcPolicy::default()),
+         Box::new(FastFlatMcPolicy { linear_rollout: true, ..Default::default() }),
+         Box::new(WideFlatMcPolicy::default())]
+    }
+
+    fn spear_and_omega(omega_vitality: i32) -> (GameState, u32) {
+        let mut gs = dummy();
+        gs.players[0].vitality = 4;
+        let spear = give(&mut gs, 0, "Sand Spear");
+        play(&mut gs, 0, spear, 0);
+        let omega = place(&mut gs, 1, "Omega Defender", 0, omega_vitality, 0, false);
+        for _ in 0..6 {
+            let uid = gs.new_uid();
+            gs.move_to_graveyard(1, CardInst { uid, id: id("Flurry"), owner: 1, wither_penalty: 0 });
+        }
+        (gs, omega)
+    }
+
+    #[test]
+    fn agents_pass_instead_of_dying_to_omega_retaliation() {
+        use crate::{engine::apply_action_eval, linear_agent::LinearPolicy};
+        let (gs, omega) = spear_and_omega(8);
+        let actions = legal_actions(&gs, 0);
+        assert!(actions.contains(&Action::HeroAttackPatron { target_uid: omega }));
+        assert!(actions.contains(&Action::Attack { attacker_set: 0 }));
+        for &action in actions.iter().skip(1) {
+            let mut sim = gs.clone();
+            apply_action_eval(&mut sim, 0, action);
+            assert_eq!(sim.winner, Some(1), "{action:?} should be legal but lethal to the attacker");
+        }
+        for policy in built_in_policies() {
+            assert_eq!(actions[policy.choose_action(&gs, 0, &actions)], Action::Pass);
+        }
+        // The fitted weights used to reward putting the still-living Omega
+        // to sleep, even though it had already killed the attacker.
+        assert_eq!(actions[LinearPolicy::default().choose_action(&gs, 0, &actions)], Action::Pass);
+    }
+
+    #[test]
+    fn a_safe_first_strike_into_omega_is_still_available_to_agents() {
+        use crate::{agents::{with_terminal_guard, HeuristicPolicy}, engine::apply_action_eval, linear_agent::LinearPolicy};
+        let (gs, omega) = spear_and_omega(2);
+        let strike = Action::HeroAttackPatron { target_uid: omega };
+        let actions = [Action::Pass, strike];
+        let mut sim = gs.clone();
+        apply_action_eval(&mut sim, 0, strike);
+        assert!(sim.winner.is_none());
+        assert_eq!(sim.players[0].vitality, 4);
+        assert!(sim.find_patron(omega).is_none());
+        assert_eq!(HeuristicPolicy.choose_action(&gs, 0, &actions), 1);
+        let mut weights = [0.0; 21];
+        weights[3] = 1.0; // Prefer removing opposing awake attack.
+        assert_eq!(LinearPolicy { weights }.choose_action(&gs, 0, &actions), 1);
+
+        let (mut gs, omega) = spear_and_omega(8);
+        let other = place(&mut gs, 1, "Greedy Goblin", 2, 2, 0, false);
+        let safe = Action::HeroAttackPatron { target_uid: other };
+        let actions = [Action::Pass, Action::HeroAttackPatron { target_uid: omega }, safe];
+        let chosen = with_terminal_guard(&gs, 0, &actions, |choices| {
+            assert_eq!(choices, [Action::Pass, safe]);
+            1
+        });
+        assert_eq!(chosen, 2); // Returned index is in the original action list.
+    }
+
+    #[test]
+    fn agents_also_reject_a_self_lethal_spell() {
+        let mut gs = dummy();
+        gs.players[0].vitality = 1;
+        give(&mut gs, 0, "Flurry");
+        let actions = legal_actions(&gs, 0);
+        assert_eq!(actions, [Action::Pass, Action::play(0)]);
+        for policy in built_in_policies() {
+            assert_eq!(actions[policy.choose_action(&gs, 0, &actions)], Action::Pass);
+        }
+    }
+
+    #[test]
+    fn agents_take_modeled_lethal_before_scoring_a_nonterminal_move() {
+        use crate::engine::apply_action_eval;
+        let mut gs = dummy();
+        gs.players[1].vitality = 3;
+        give(&mut gs, 0, "Greedy Goblin");
+        give(&mut gs, 0, "Time Passage");
+        let actions = legal_actions(&gs, 0);
+        let lethal = Action::play_at(1, 0, 1, 2, 1);
+        assert!(actions.contains(&lethal));
+        assert!(actions.contains(&Action::play(0)));
+        let mut sim = gs.clone();
+        apply_action_eval(&mut sim, 0, lethal);
+        assert_eq!(sim.winner, Some(0));
+        // Linear in the fixture uses zero weights, so lethal wouldn't beat Pass
+        // without explicitly reading the result of the simulated action.
+        for policy in built_in_policies() {
+            assert_eq!(actions[policy.choose_action(&gs, 0, &actions)], lethal);
+        }
+    }
+
     // --- Grim Reaper shared bonus ---
     #[test]
     fn grim_reaper_shared_bonus() {

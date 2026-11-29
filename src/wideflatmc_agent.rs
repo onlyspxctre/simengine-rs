@@ -81,23 +81,14 @@ impl WideFlatMcPolicy {
         }
         wins as f32 / rollouts as f32
     }
-}
 
-impl Policy for WideFlatMcPolicy {
-    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
-        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
-    }
-
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+    fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;
         }
         let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
-        let h = HeuristicPolicy;
-        // Baseline: the heuristic's choice. We only override it if a candidate
-        // beats it by a margin at the deepest rung, so we don't chase screening
-        // noise (this anchoring is what makes FlatMC not degenerate).
-        let top = h.choose_action(gs, pidx, actions);
+        // Compare against the heuristic's best vetted move at the deepest rung.
+        let top = crate::agents::heuristic_choice(gs, pidx, actions);
 
         // Candidate pool = ALL legal actions; screen via successive halving.
         let mut pool: Vec<usize> = (0..actions.len()).collect();
@@ -130,6 +121,16 @@ impl Policy for WideFlatMcPolicy {
             }
         }
         top
+    }
+}
+
+impl Policy for WideFlatMcPolicy {
+    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
+        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
+    }
+
+    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
     }
 
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {

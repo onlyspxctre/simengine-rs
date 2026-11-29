@@ -123,6 +123,13 @@ impl Policy for LinearPolicy {
             // One-step lookahead: clone, apply, score the resulting state.
             let mut sim = gs.clone();
             apply_action_eval(&mut sim, pidx, *act);
+            // The feature model compares positions, not finished games. In
+            // particular, slumbering a threat cannot outweigh losing our hero.
+            match sim.winner {
+                Some(winner) if winner == pidx => return i,
+                Some(_) => continue,
+                None => {}
+            }
             let v = score_with(&self.weights, &sim, pidx);
             if v > best_v {
                 best_v = v;
