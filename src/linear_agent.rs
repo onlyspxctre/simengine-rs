@@ -17,12 +17,10 @@ use crate::registry::card_def;
 use crate::state::GameState;
 use crate::types::*;
 
-/// Proven 21-feature weights (from Python weights.py, v9-fit).
-pub const WEIGHTS: [f32; 21] = [
-    0.3956, 2.2936, 0.2440, 0.5020, 0.1709, 0.2939, 0.6291, 1.1442, 0.0483,
-    0.0000, -0.6034, -0.2317, 0.3858, -0.1807, 1.2618, -1.3816, 0.5965,
-    -0.1622, -0.3320, -0.2430, -0.7766,
-];
+/// The default LinearAgent weights live in the generated weights.rs module
+/// (fit on Rust self-play), mirroring Python's weights.py. Re-exported as WEIGHTS
+/// for the existing call sites.
+pub use crate::weights::DEFAULT_WEIGHTS as WEIGHTS;
 
 const KW_RELEVANT: [u16; 5] = [
     Keywords::CLEAVING,

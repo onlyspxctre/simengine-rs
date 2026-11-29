@@ -8,6 +8,7 @@ pub mod state;
 pub mod action;
 pub mod engine;
 pub mod agents;
+pub mod weights;
 pub mod linear_agent;
 pub mod mcts_agent;
 pub mod flatmc_agent;
