@@ -93,6 +93,71 @@ fn parse_color(s: &str) -> Faction {
     }
 }
 
+/// Build Flags from Python preset rule_flags (overrides on top of defaults).
+/// Unknown/absent keys keep the v11 default. String flags are mapped to the u8
+/// encoding used internally.
+fn flags_from_dict(d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>) -> Flags {
+    use pyo3::types::PyDictMethods;
+    let mut f = Flags::default();
+    let d = match d {
+        Some(d) => d,
+        None => return f,
+    };
+    macro_rules! geti {
+        ($k:literal, $field:ident) => {
+            if let Ok(Some(v)) = d.get_item($k) {
+                if let Ok(x) = v.extract::<i32>() { f.$field = x; }
+            }
+        };
+    }
+    macro_rules! getb {
+        ($k:literal, $field:ident) => {
+            if let Ok(Some(v)) = d.get_item($k) {
+                if let Ok(x) = v.extract::<bool>() { f.$field = x; }
+            }
+        };
+    }
+    geti!("godrays_hardened", godrays_hardened);
+    geti!("time_passage_dmg", time_passage_dmg);
+    geti!("meteor_shower_dmg", meteor_shower_dmg);
+    geti!("axe_self_dmg", axe_self_dmg);
+    geti!("junk_golem_gy_cost", junk_golem_gy_cost);
+    geti!("time_passage_min_deck", time_passage_min_deck);
+    // hero_heal_cap may be None in Python (uncapped); treat None as a large cap.
+    if let Ok(Some(v)) = d.get_item("hero_heal_cap") {
+        f.hero_heal_cap = v.extract::<i32>().unwrap_or(1_000_000);
+    }
+    getb!("outrider_cost_is_drawn", outrider_cost_is_drawn);
+    getb!("destroyer_mills_10", destroyer_mills_10);
+    getb!("eclipse_grants_haste", eclipse_grants_haste);
+    getb!("entropic_reversal_exiles", entropic_reversal_exiles);
+    getb!("p2_prismatic_crystal", p2_prismatic_crystal);
+    getb!("counterspell_enabled", counterspell_enabled);
+    getb!("sentinel_targets_sleeping", sentinel_targets_sleeping);
+    getb!("vanguard_enrage_vindicator", vanguard_enrage_vindicator);
+    getb!("outrider_bonus_cleaving", outrider_bonus_cleaving);
+    // string enums -> u8
+    if let Ok(Some(v)) = d.get_item("sand_monster_return_mode") {
+        if let Ok(s) = v.extract::<String>() {
+            f.sand_monster_return_mode = match s.as_str() {
+                "hand_slow_0" => 0, "deck_top_0" => 1, _ => 2, // deck_top_normal
+            };
+        }
+    }
+    if let Ok(Some(v)) = d.get_item("eternal_slumber_mode") {
+        if let Ok(s) = v.extract::<String>() {
+            // 0 = opponent-only (default v5+), 1 = both boards
+            f.eternal_slumber_mode = if s.contains("opp_only") { 0 } else { 1 };
+        }
+    }
+    if let Ok(Some(v)) = d.get_item("flash_of_knowledge_mode") {
+        if let Ok(s) = v.extract::<String>() {
+            f.flash_of_knowledge_mode = if s == "interrupt_1" { 0 } else { 1 };
+        }
+    }
+    f
+}
+
 fn run_one(
     deck0: &[(CardId, i32)],
     color0: Faction,
@@ -125,6 +190,7 @@ fn run_one(
 /// (deck0 dict, color0, agent0, deck1 dict, color1, agent1, seed). flags shared.
 /// Returns a list of winning seat indices (0/1).
 #[pyfunction]
+#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None))]
 #[allow(clippy::too_many_arguments)]
 fn play_batch(
     py: Python<'_>,
@@ -135,12 +201,13 @@ fn play_batch(
     color1: &str,
     agent1: u8,
     seeds: Vec<u64>,
+    flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
 ) -> PyResult<Vec<usize>> {
     let d0 = parse_deck(deck0)?;
     let d1 = parse_deck(deck1)?;
     let c0 = parse_color(color0);
     let c1 = parse_color(color1);
-    let flags = Flags::default();
+    let flags = flags_from_dict(flags);
     let results = py.detach(|| {
         seeds
             .par_iter()

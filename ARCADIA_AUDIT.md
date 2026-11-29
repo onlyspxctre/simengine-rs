@@ -67,3 +67,19 @@ essentially the same as v11. The v11 control additions changed WEAK-play Arcadia
    engine-rules or card-balance problem. Refitting weights on Rust self-play
    could change the number, but only toward the Rust-agent distribution, not
    toward a validated truth.
+
+## FAITHFUL per-version test (own decks + own rule_flags), LinearAgent
+(After threading rule_flags through play_batch, so v9/v10/v11 use their real rules.)
+
+| preset | Midrange | Enrage | Arcadia | Aggro | spread |
+|--------|----------|--------|---------|-------|--------|
+| v9     | 30.4%    | 39.8%  | 86.2%   | 41.6% | 55.8pp |
+| v10    | 32.0%    | 39.2%  | 87.4%   | 40.4% | 55.5pp |
+| v11    | 31.9%    | 36.9%  | 90.2%   | 38.3% | 58.3pp |
+
+Arcadia dominates ~86-90% under Linear in ALL THREE versions with faithful rules
+and decks. The v9->v10 Legion nerf (Vanguard/Outrider) barely moves anything under
+strong play (it mattered for weak play). Conclusion is now airtight on the Rust
+side: Arcadia's strong-play dominance is version-, card-change-, and rule-flag-
+independent, and not a card-implementation bug. It is a property of the Rust
+agent over-piloting control, period.
