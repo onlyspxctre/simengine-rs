@@ -164,6 +164,8 @@ impl CardHooks for ThrivingTrades {
         let id = crate::registry::id_by_name("Thriving Trades").unwrap();
         let uid = gs.new_uid();
         gs.players[pidx].main_deck.push(CardInst { uid, id, owner: pidx, wither_penalty: 0 });
+        let deck = &mut gs.players[pidx].main_deck;
+        gs.rng.shuffle(deck);
     }
 }
 
@@ -360,8 +362,16 @@ impl CardHooks for DestroyerOfTimelines {
 pub struct DustboundScavenger;
 impl CardHooks for DustboundScavenger {
     fn on_bloom(&self, gs: &mut GameState, pidx: usize, _uid: u32) {
-        // Default agent choice: mill 2 from bottom (fuels Slumbering Dragon /
-        // empty deck). Reclaim mode needs an agent choice; mill is the common line.
+        // Reclaim a Slumber card from graveyard to top of deck if the deck is
+        // nearly empty and one exists; otherwise mill 2 from the bottom.
+        let deck_low = gs.players[pidx].main_deck.len() <= 2;
+        if deck_low {
+            if let Some(pos) = gs.players[pidx].graveyard.iter().position(|c| c.def().is_slumber_card) {
+                let c = gs.players[pidx].graveyard.remove(pos);
+                gs.players[pidx].main_deck.insert(0, c);
+                return;
+            }
+        }
         for _ in 0..2 {
             if let Some(c) = gs.players[pidx].main_deck.pop() {
                 gs.move_to_graveyard(pidx, c);

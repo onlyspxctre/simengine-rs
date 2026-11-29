@@ -198,14 +198,33 @@ impl GameState {
             actual = dmg;
             pt.vitality -= dmg;
         }
-        // Enrage trigger (simplified: fire/lightning shackle copy wired with cards).
-        let _ = dtype_fire_or_lightning;
-        let pt = &self.players[pidx].board[board_i];
-        let enrage = pt.has_keyword(Keywords::ENRAGE);
-        let uid = pt.uid;
-        let id = pt.id;
+        // Enrage trigger, then fire/lightning shackle-copy to other shackled patrons.
+        let (uid, id, enrage, shackled) = {
+            let pt = &self.players[pidx].board[board_i];
+            (pt.uid, pt.id, pt.has_keyword(Keywords::ENRAGE), pt.shackle_counters > 0)
+        };
         if enrage && (actual > 0 || h > 0) {
             card_hooks(id).on_enrage(self, pidx, uid, actual);
+        }
+        if dtype_fire_or_lightning && actual > 0 && shackled {
+            // Copy this damage once to each OTHER shackled patron (no further copy).
+            let targets: Vec<(usize, u32)> = (0..2)
+                .flat_map(|op| {
+                    self.players[op]
+                        .board
+                        .iter()
+                        .filter(|p| p.uid != uid && p.shackle_counters > 0 && !p.is_asleep())
+                        .map(move |p| (op, p.uid))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for (op, tuid) in targets {
+                if let Some((p, i)) = self.find_patron(tuid) {
+                    let _ = op;
+                    // copied damage cannot copy again (pass false) and ignores hero.
+                    self.apply_patron_damage(p, i, actual + h, false);
+                }
+            }
         }
         self.check_deaths();
     }
