@@ -551,6 +551,34 @@ mod rules {
     }
 
     #[test]
+    fn spellguard_blocks_untargeted_spells_when_awake_but_slumber_overrides_keywords() {
+        let mut gs = dummy();
+        let awake_guard = place(&mut gs, 1, "Null Golem", 2, 2, 0, false);
+        let sleeping_guard = place(&mut gs, 1, "Null Golem", 2, 2, 2, false);
+        let es = give(&mut gs, 0, "Eternal Slumber");
+        play(&mut gs, 0, es, 0);
+        // Sleeping patron loses Spellguard while asleep -> destroyed; awake Spellguard stays awake.
+        assert!(gs.find_patron(sleeping_guard).is_none());
+        let (_, ai) = gs.find_patron(awake_guard).unwrap();
+        assert!(!gs.players[1].board[ai].is_asleep());
+
+        // Awake Spellguard is also immune to Galactic Collapse; a second sleeping Spellguard can be awakened by Eclipse.
+        gs.players[0].sources_tapped = 0;
+        let sleeping_guard2 = place(&mut gs, 1, "Null Golem", 2, 2, 2, false);
+        let eclipse = give(&mut gs, 0, "Eclipse the Sun");
+        play(&mut gs, 0, eclipse, 0);
+        let (_, si2) = gs.find_patron(sleeping_guard2).unwrap();
+        assert!(!gs.players[1].board[si2].is_asleep());
+
+        gs.active_player = 1;
+        gs.players[1].sources_tapped = 0;
+        let gc = give(&mut gs, 1, "Galactic Collapse");
+        play(&mut gs, 1, gc, 0);
+        assert!(gs.find_patron(awake_guard).is_some());
+        assert!(gs.find_patron(sleeping_guard2).is_some());
+    }
+
+    #[test]
     fn banish_exiles_board_cards_instead_of_destroying_them() {
         for (name, kind) in [("Kingslayer", 3), ("The Godrays", 4), ("Warped Reality", 5), ("Death Ward", 6)] {
             let mut gs = dummy();
@@ -772,9 +800,10 @@ mod rules {
         gs.active_player = 1;
         let gc = give(&mut gs, 1, "Galactic Collapse");
         play(&mut gs, 1, gc, 0);
-        // P0: only Timeless Champion survives (immune to exile)
-        assert_eq!(gs.players[0].board.len(), 1);
+        // P0: Timeless Champion (immune to exile) and Null Golem (Spellguard) survive; Displaced Warrior is exiled
+        assert_eq!(gs.players[0].board.len(), 2);
         assert_eq!(gs.players[0].board[0].name(), "Timeless Champion");
+        assert_eq!(gs.players[0].board[1].name(), "Null Golem");
         // P1: a 10/10 Cosmic Eradicator
         assert_eq!(gs.players[1].board.len(), 1);
         assert_eq!(gs.players[1].board[0].name(), "Cosmic Eradicator");

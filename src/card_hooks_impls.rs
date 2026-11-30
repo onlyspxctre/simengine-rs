@@ -358,18 +358,20 @@ impl CardHooks for EternalSlumber {
                 }
             }
         }
-        if gs.flags.eternal_slumber_mode == 0 {
-            let opp = 1 - pidx;
-            let uids: Vec<u32> = gs.players[opp].board.iter().map(|p| p.uid).collect();
-            for u in uids {
-                gs.grant_slumber(opp, u, 2);
-            }
+        let targets: &[usize] = if gs.flags.eternal_slumber_mode == 0 {
+            &[1 - pidx]
         } else {
-            for oidx in 0..2 {
-                let uids: Vec<u32> = gs.players[oidx].board.iter().map(|p| p.uid).collect();
-                for u in uids {
-                    gs.grant_slumber(oidx, u, 2);
-                }
+            &[0, 1]
+        };
+        for &oidx in targets {
+            let uids: Vec<u32> = gs.players[oidx]
+                .board
+                .iter()
+                .filter(|p| !p.has_keyword(Keywords::SPELLGUARD))
+                .map(|p| p.uid)
+                .collect();
+            for u in uids {
+                gs.grant_slumber(oidx, u, 2);
             }
         }
     }
@@ -758,8 +760,9 @@ impl CardHooks for GalacticCollapse {
         for oidx in 0..2 {
             let mut i = 0;
             while i < gs.players[oidx].board.len() {
-                if !gs.players[oidx].board[i].def().immune_exile_obliterate {
-                    let uid = gs.players[oidx].board[i].uid;
+                let pt = &gs.players[oidx].board[i];
+                if !pt.def().immune_exile_obliterate && !pt.has_keyword(Keywords::SPELLGUARD) {
+                    let uid = pt.uid;
                     crate::engine::exile_from_board(gs, oidx, uid);
                 } else {
                     i += 1;
