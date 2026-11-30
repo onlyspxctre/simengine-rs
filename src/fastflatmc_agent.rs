@@ -9,13 +9,14 @@
 //!     `candidates[:top_k]` on a score-sorted list AND avoids wasted playouts.
 //!   - the heuristic's top candidate is the baseline; override only by margin.
 //!
-//! The default agent rolls out to terminal. The Linear variant ranks candidates
-//! with Linear and scores unfinished six-turn playouts with its evaluator.
+//! The default agent rolls out to terminal. The Linear variant shortlists with
+//! Linear's tactical scorer (including mana setup), rolls out with Linear, and
+//! scores unfinished six-turn playouts with its position evaluator.
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
 use crate::engine::{apply_action_eval, play_out, play_out_after_pass, play_out_after_pass_until, play_out_until, MAX_TURNS};
-use crate::linear_agent::{is_dominated_play, score_with, LinearPolicy};
+use crate::linear_agent::{is_dominated_play, score_with, tactical_score, LinearPolicy};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -155,6 +156,33 @@ impl FastFlatMcPolicy {
         sum_v / total_f
     }
 
+    fn shortlist(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        actions: &[Action],
+        lin: &LinearPolicy,
+    ) -> Vec<(usize, f32)> {
+        let mut scored: Vec<(usize, f32)> = actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !matches!(a, Action::Pass) && !is_dominated_play(gs, pidx, **a))
+            .map(|(i, a)| {
+                let v = if self.linear_rollout {
+                    let mut sim = gs.clone();
+                    apply_action_eval(&mut sim, pidx, *a);
+                    tactical_score(&lin.weights, gs, pidx, *a, &mut sim)
+                } else {
+                    action_value(gs, pidx, a)
+                };
+                (i, v)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(self.top_k.max(1));
+        scored
+    }
+
     fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;
@@ -171,28 +199,7 @@ impl FastFlatMcPolicy {
             0.01
         };
 
-        let mut scored: Vec<(usize, f32)> = actions
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| !matches!(a, Action::Pass) && !is_dominated_play(gs, pidx, **a))
-            .map(|(i, a)| {
-                let v = if self.linear_rollout {
-                    let mut sim = gs.clone();
-                    apply_action_eval(&mut sim, pidx, *a);
-                    match sim.winner {
-                        Some(w) if w == pidx => f32::INFINITY,
-                        Some(_) => f32::NEG_INFINITY,
-                        None => score_with(&lin.weights, &sim, pidx),
-                    }
-                } else {
-                    action_value(gs, pidx, a)
-                };
-                (i, v)
-            })
-            .collect();
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        scored.truncate(self.top_k.max(1));
-
+        let scored = self.shortlist(gs, pidx, actions, &lin);
         if scored.is_empty() {
             return 0;
         }
@@ -339,6 +346,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn linear_shortlist_credits_crystal_for_the_cast_it_unlocks() {
+        use crate::engine::legal_actions;
+        let beta = id_by_name("Beta Defender").unwrap();
+        let mut gs = new_game(&[(beta, 20)], Faction::Arcadia, &[(beta, 20)], Faction::Arcadia, Flags::default(), 42);
+        gs.players[0].sources_total = 1;
+        let uid = gs.new_uid();
+        let crystal = id_by_name("Prismatic Crystal").unwrap();
+        gs.players[0].hand.push(CardInst { uid, id: crystal, owner: 0, wither_penalty: 0 });
+        gs.draw_card(0);
+        let actions = legal_actions(&gs, 0);
+        assert_eq!(actions, [Action::Pass, Action::play(0)]);
+        let lin = LinearPolicy::default();
+        let base = score_with(&lin.weights, &gs, 0);
+        let mut after = gs.clone();
+        apply_action_eval(&mut after, 0, actions[1]);
+        assert!(score_with(&lin.weights, &after, 0) < base);
+
+        let fast_lin = FastFlatMcPolicy { linear_rollout: true, top_k: 1, ..Default::default() };
+        let shortlisted = fast_lin.shortlist(&gs, 0, &actions, &lin);
+        assert_eq!(shortlisted[0].0, 1);
+        assert!(shortlisted[0].1 > base);
+        assert_eq!(FastFlatMcPolicy::default().shortlist(&gs, 0, &actions, &lin), vec![(1, action_value(&gs, 0, &actions[1]))]);
     }
 
     #[test]

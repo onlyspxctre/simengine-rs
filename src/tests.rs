@@ -1310,6 +1310,114 @@ mod rules {
     }
 
     #[test]
+    fn linear_uses_main_phase_heuristics_without_vetoing_legal_plays() {
+        use crate::{agents::{action_value, HeuristicPolicy}, linear_agent::LinearPolicy};
+        let mut gs = dummy();
+        give(&mut gs, 0, "Greedy Goblin");
+        let actions = legal_actions(&gs, 0);
+        let only_prior = LinearPolicy { weights: [0.0; 21] };
+        // With no learned preference, Linear follows Heuristic even when it
+        // prefers the Goblin's alternate mode over the normal cast.
+        let picked = only_prior.choose_action(&gs, 0, &actions);
+        assert_ne!(actions[picked], Action::Pass);
+        assert_eq!(picked, HeuristicPolicy.choose_action(&gs, 0, &actions));
+
+        let mut gs = dummy();
+        gs.players[0].color = Faction::Arcadia;
+        give(&mut gs, 0, "Mana Shield");
+        let actions = legal_actions(&gs, 0);
+        // Heuristic saves Mana Shield for a response. A strong learned board
+        // preference can still choose to deploy it in the main phase.
+        assert!(action_value(&gs, 0, &Action::play(0)) < 0.0);
+        assert_eq!(actions[HeuristicPolicy.choose_action(&gs, 0, &actions)], Action::Pass);
+        let mut lin = LinearPolicy { weights: [0.0; 21] };
+        lin.weights[5] = 1.0;
+        assert_eq!(actions[lin.choose_action(&gs, 0, &actions)], Action::play(0));
+    }
+
+    #[test]
+    fn linear_spends_crystal_for_an_immediately_unlockable_card() {
+        use crate::linear_agent::LinearPolicy;
+        let mut gs = dummy();
+        gs.players[0].color = Faction::Arcadia;
+        gs.players[0].sources_total = 1;
+        give(&mut gs, 0, "Prismatic Crystal");
+        give(&mut gs, 0, "Beta Defender");
+        let actions = legal_actions(&gs, 0);
+        let lin = LinearPolicy::default();
+        assert_eq!(actions, [Action::Pass, Action::play(0)]);
+        assert_eq!(actions[lin.choose_action(&gs, 0, &actions)], Action::play(0));
+
+        apply_action(&mut gs, 0, Action::play(0), &NoResp, &NoResp);
+        let actions = legal_actions(&gs, 0);
+        assert_eq!(actions[lin.choose_action(&gs, 0, &actions)], Action::play(0));
+    }
+
+    #[test]
+    fn linear_crystal_requires_a_new_legal_cast() {
+        use crate::{engine::apply_action_eval, linear_agent::{score_with, tactical_score, WEIGHTS}};
+        for (sources, name) in [(1, "Scholar of Arcadia"), (4, "Banish"), (1, "Repress")] {
+            let mut gs = dummy();
+            gs.players[0].color = Faction::Arcadia;
+            gs.players[0].sources_total = sources;
+            give(&mut gs, 0, "Prismatic Crystal");
+            give(&mut gs, 0, name);
+            let crystal = Action::play(0);
+            let mut after = gs.clone();
+            apply_action_eval(&mut after, 0, crystal);
+            // Scholar was already affordable. Banish has no target. Repress
+            // would be affordable, but the spent Crystal can't pay its exile cost.
+            let bare = score_with(&WEIGHTS, &after, 0);
+            assert!(tactical_score(&WEIGHTS, &gs, 0, crystal, &mut after) <= bare, "{name}");
+            assert_eq!(after.players[0].floating_colored, 1);
+        }
+    }
+
+    #[test]
+    fn linear_mana_lookahead_distinguishes_winning_and_losing_casts() {
+        use crate::{engine::apply_action_eval, linear_agent::{tactical_score, LinearPolicy}};
+        let lin = LinearPolicy { weights: [0.0; 21] };
+        let crystal = Action::play(0);
+        let mut gs = dummy();
+        gs.players[0].sources_total = 1;
+        gs.players[1].vitality = 3;
+        give(&mut gs, 0, "Prismatic Crystal");
+        give(&mut gs, 0, "Time Passage");
+        let actions = legal_actions(&gs, 0);
+        assert_eq!(actions[lin.choose_action(&gs, 0, &actions)], crystal);
+
+        let mut gs = dummy();
+        gs.players[0].sources_total = 0;
+        gs.players[0].vitality = 1;
+        give(&mut gs, 0, "Prismatic Crystal");
+        give(&mut gs, 0, "Flurry");
+        let mut after = gs.clone();
+        apply_action_eval(&mut after, 0, crystal);
+        let mut losing = after.clone();
+        apply_action_eval(&mut losing, 0, Action::play(0));
+        assert_eq!(losing.winner, Some(1));
+        assert_eq!(tactical_score(&lin.weights, &gs, 0, crystal, &mut after), 0.0);
+    }
+
+    #[test]
+    fn linear_mana_lookahead_respects_colored_and_gray_costs() {
+        use crate::{engine::apply_action_eval, linear_agent::{score_with, tactical_score, WEIGHTS}};
+        for (card, unlocks) in [("Greedy Goblin", true), ("Beta Defender", false)] {
+            let mut gs = dummy();
+            gs.players[0].color = Faction::Arcadia;
+            gs.players[0].sources_total = 1;
+            let farmer = place(&mut gs, 0, "Farmer of the Prairie", 2, 1, 0, true);
+            give(&mut gs, 0, card);
+            let tap = Action::ActivateAbility { patron_uid: farmer };
+            let mut after = gs.clone();
+            apply_action_eval(&mut after, 0, tap);
+            let bare = score_with(&WEIGHTS, &after, 0);
+            assert_eq!(tactical_score(&WEIGHTS, &gs, 0, tap, &mut after) > bare, unlocks, "{card}");
+            assert_eq!(after.players[0].floating_neutral, 1);
+        }
+    }
+
+    #[test]
     fn fastflatmc_respects_pass_baseline_and_ends_turn_in_pass_rollout() {
         use crate::fastflatmc_agent::FastFlatMcPolicy;
         let mut gs = dummy();

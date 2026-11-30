@@ -1,9 +1,10 @@
 //! Linear-evaluation agent (Rust port of Python's LinearAgent).
 //!
 //! Scores each candidate action by the learned value of the state it produces:
-//! clone the state, apply the action, extract the 21-feature vector, dot with
-//! the learned weights, pick the argmax. This is the same model class as the
-//! Python LinearAgent and uses the same proven 21 weights.
+//! clone the state, apply the action, and rank the resulting 21-feature vector
+//! with the learned weights plus a bounded Heuristic preference. Heuristic
+//! advises the main-phase ranking, but does not narrow the legal action set.
+//! For mana setup, also score one cast the extra mana makes legal immediately.
 //!
 //! Guardrail (per design): the candidate set comes from legal_actions, which is
 //! broad for card plays/targets; the heuristic's attack *selectivity* lives in
@@ -12,6 +13,7 @@
 //! all-or-nothing action in the engine; noted as a known limitation.)
 
 use crate::action::{Action, AttackerInfo, Policy};
+use crate::agents::action_value;
 use crate::engine::{apply_action_eval, legal_actions};
 use crate::state::GameState;
 use crate::types::*;
@@ -104,6 +106,87 @@ pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
     false
 }
 
+/// Translate hand-tuned priorities to the learned score's scale. The bound
+/// prevents even a huge heuristic score (e.g. apparent lethal) from acting as
+/// a veto or overwhelming a materially better simulated outcome.
+fn heuristic_prior(gs: &GameState, pidx: usize, action: Action) -> f32 {
+    const MAX_PRIOR: f32 = 0.12;
+    const HALF_SATURATION: f32 = 8.0;
+    let value = action_value(gs, pidx, &action);
+    MAX_PRIOR * value / (HALF_SATURATION + value.abs())
+}
+
+/// Shared by Linear and the FastFlatMC-lin shortlist. The caller has already
+/// applied `act` with the one-step evaluator; only mana setup gets a second ply.
+pub(crate) fn tactical_score(
+    w: &[f32; 21],
+    gs: &GameState,
+    pidx: usize,
+    act: Action,
+    after: &mut GameState,
+) -> f32 {
+    if let Some(winner) = after.winner {
+        return if winner == pidx { f32::INFINITY } else { f32::NEG_INFINITY };
+    }
+    let position = score_with(w, after, pidx);
+    let prior = heuristic_prior(gs, pidx, act);
+    let is_setup = match act {
+        Action::PlayCard { hand_idx, .. } => {
+            gs.players[pidx].hand[hand_idx].name() == "Prismatic Crystal"
+        }
+        Action::ActivateAbility { .. } => true,
+        _ => false,
+    };
+    let mana_before = &gs.players[pidx];
+    if !is_setup || after.players[pidx].available_total_mana() <= mana_before.available_total_mana() {
+        return position + prior;
+    }
+    // A positive setup prior anticipates a follow-up. Don't award it for
+    // floating mana alone, or for a cast that can't resolve to a live position.
+    let mut best = position + prior.min(0.0);
+
+    let casts: Vec<_> = legal_actions(after, pidx)
+        .into_iter()
+        .filter(|action| match *action {
+            Action::PlayCard { hand_idx, .. } | Action::PlayShackling { hand_idx, .. } => {
+                !after.players[pidx].hand[hand_idx].def().is_token
+            }
+            Action::PlayExile { .. } | Action::PlayGraveyard { .. } => true,
+            _ => false,
+        })
+        .filter(|&action| !is_dominated_play(after, pidx, action))
+        .collect();
+    if casts.is_empty() {
+        return best;
+    }
+
+    // Compare legal moves on the same post-setup board and hand, so hand
+    // indices, exile costs and targets stay comparable after spending Crystal.
+    let p = &mut after.players[pidx];
+    let boosted = (p.floating_colored, p.floating_neutral);
+    (p.floating_colored, p.floating_neutral) =
+        (mana_before.floating_colored, mana_before.floating_neutral);
+    let without_bonus = legal_actions(after, pidx);
+    let p = &mut after.players[pidx];
+    (p.floating_colored, p.floating_neutral) = boosted;
+
+    for cast in casts.into_iter().filter(|a| !without_bonus.contains(a)) {
+        let mut next = after.clone();
+        apply_action_eval(&mut next, pidx, cast);
+        match next.winner {
+            Some(winner) if winner == pidx => return f32::INFINITY,
+            Some(_) => {} // Never give a setup move credit for a losing follow-up.
+            None => {
+                // Keep the entire line's heuristic adjustment within the same
+                // bound as a single move, rather than rewarding extra actions.
+                let line_prior = (prior + heuristic_prior(after, pidx, cast)) * 0.5;
+                best = best.max(score_with(w, &next, pidx) + line_prior);
+            }
+        }
+    }
+    best
+}
+
 pub struct LinearPolicy {
     pub weights: [f32; 21],
 }
@@ -128,7 +211,7 @@ impl Policy for LinearPolicy {
             if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
                 continue;
             }
-            // One-step lookahead: clone, apply, score the resulting state.
+            // Apply the root action before scoring the position or setup line.
             let mut sim = gs.clone();
             apply_action_eval(&mut sim, pidx, *act);
             // The feature model compares positions, not finished games. In
@@ -138,7 +221,7 @@ impl Policy for LinearPolicy {
                 Some(_) => continue,
                 None => {}
             }
-            let v = score_with(&self.weights, &sim, pidx);
+            let v = tactical_score(&self.weights, gs, pidx, *act, &mut sim);
             if v > best_v {
                 best_v = v;
                 best_i = i;
@@ -189,9 +272,4 @@ impl Policy for LinearPolicy {
     fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
         crate::agents::heuristic_lightning_option(gs, pidx)
     }
-}
-
-#[allow(dead_code)]
-fn _unused(gs: &GameState, pidx: usize) {
-    let _ = legal_actions(gs, pidx);
 }
