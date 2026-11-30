@@ -15,7 +15,7 @@
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
 use crate::engine::{apply_action_eval, play_out, play_out_after_pass, play_out_after_pass_until, play_out_until, MAX_TURNS};
-use crate::linear_agent::{score_with, LinearPolicy};
+use crate::linear_agent::{is_dominated_play, score_with, LinearPolicy};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -174,7 +174,7 @@ impl FastFlatMcPolicy {
         let mut scored: Vec<(usize, f32)> = actions
             .iter()
             .enumerate()
-            .filter(|(_, a)| !matches!(a, Action::Pass))
+            .filter(|(_, a)| !matches!(a, Action::Pass) && !is_dominated_play(gs, pidx, **a))
             .map(|(i, a)| {
                 let v = if self.linear_rollout {
                     let mut sim = gs.clone();

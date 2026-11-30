@@ -95,6 +95,15 @@ pub(crate) fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
         .sum()
 }
 
+pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
+    if let Action::PlayCard { hand_idx, .. } = act {
+        if gs.players[pidx].hand[hand_idx].name() == "Eclipse the Sun" {
+            return !gs.players[pidx].board.iter().any(|pt| pt.is_asleep());
+        }
+    }
+    false
+}
+
 pub struct LinearPolicy {
     pub weights: [f32; 21],
 }
@@ -116,7 +125,7 @@ impl Policy for LinearPolicy {
         let mut best_i = 0usize;
         let mut best_v = base;
         for (i, act) in actions.iter().enumerate() {
-            if matches!(act, Action::Pass) {
+            if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
                 continue;
             }
             // One-step lookahead: clone, apply, score the resulting state.
