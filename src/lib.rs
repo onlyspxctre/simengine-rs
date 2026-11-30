@@ -97,7 +97,7 @@ fn parse_color(s: &str) -> Faction {
 }
 
 /// Build Flags from Python preset rule_flags (overrides on top of defaults).
-/// Unknown/absent keys keep the v11 default. String flags are mapped to the u8
+/// Unknown/absent keys keep the canonical default. String flags are mapped to the u8
 /// encoding used internally.
 fn flags_from_dict(d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>) -> Flags {
     use pyo3::types::PyDictMethods;
@@ -178,8 +178,8 @@ fn kw_bit(name: &str) -> u16 {
     }
 }
 
-/// Build per-card overrides from Python dict {name: {attack, vitality,
-/// durability, kw_add:[names], kw_remove:[names], speed:"Slow|Fast|Instant"}}.
+/// Build per-card overrides from Python dict {name: {colored_cost, gray_cost,
+/// attack, vitality, durability, kw_add, kw_remove, speed}}.
 fn overrides_from_dict(
     d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
 ) -> PyResult<std::collections::HashMap<CardId, crate::state::CardOverride>> {
@@ -194,6 +194,15 @@ fn overrides_from_dict(
         };
         let od: pyo3::Bound<'_, pyo3::types::PyDict> = v.extract()?;
         let mut o = crate::state::CardOverride::default();
+        for (key, slot) in [("colored_cost", &mut o.colored_cost), ("gray_cost", &mut o.gray_cost)] {
+            if let Some(x) = od.get_item(key)? {
+                let pips = x.extract::<i32>()?;
+                if pips < 0 {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!("{name}: {key} cannot be negative")));
+                }
+                *slot = Some(pips);
+            }
+        }
         if let Ok(Some(x)) = od.get_item("attack") { o.attack = x.extract::<i32>().ok(); }
         if let Ok(Some(x)) = od.get_item("vitality") { o.vitality = x.extract::<i32>().ok(); }
         if let Ok(Some(x)) = od.get_item("durability") { o.durability = x.extract::<i32>().ok(); }

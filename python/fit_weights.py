@@ -7,7 +7,7 @@ the Rust LinearAgent uses are regenerated. Rebuild with `maturin develop
 --release` afterward to bake them in.
 
 Usage:
-    python3 python/fit_weights.py --version v11 -n 4000 --epochs 80
+    python3 python/fit_weights.py --version v12 -n 4000 --epochs 80
 """
 
 from __future__ import annotations
@@ -16,13 +16,11 @@ import argparse
 import math
 import os
 import random
-import sys
+
+import sim_core
+from sim_presets import CURRENT_VERSION, get_preset, overrides_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "card-game-simengine")))
-
-import sim_core  # noqa: E402
-from presets import get_preset  # noqa: E402
 
 FEATURE_NAMES = [
     "bias", "vitality_diff", "my_vitality", "board_attack_diff", "board_vit_diff",
@@ -43,7 +41,7 @@ def sigmoid(z):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="v11")
+    ap.add_argument("--version", default=CURRENT_VERSION)
     ap.add_argument("-n", "--games", type=int, default=4000)
     ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--lr", type=float, default=0.3)
@@ -56,7 +54,7 @@ def main():
 
     print(f"Collecting {args.games} Rust heuristic self-play games ({args.version})...")
     feats, labels = sim_core.collect_features(
-        decks, args.games, 0, [4, 8, 12, 16, 20, 26], p.rule_flags, None
+        decks, args.games, 0, [4, 8, 12, 16, 20, 26], p.rule_flags, overrides_for(p.version)
     )
     n = len(feats)
     print(f"  {n} samples ({100 * sum(labels) / n:.1f}% positive)")

@@ -9,55 +9,23 @@ Agents: 0 heuristic, 1 linear, 2 mcts, 3 flatmc, 4 fastflatmc, 5 fastflatmc-line
         6 wideflatmc.
 
 Usage:
-    python3 python/run_sim.py --version v11 --agent 1 -n 1000
+    python3 python/run_sim.py --version v12 --agent 1 -n 1000
     python3 python/run_sim.py --version v1  --agent 6 -n 200   # strong referee on v1
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
-import os
-import sys
+from pathlib import Path
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "card-game-simengine")))
-
-import sim_core  # noqa: E402
-from presets import get_preset  # noqa: E402
-from cards import CARDS as CANON  # noqa: E402
+import sim_core
+from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 AGENT_NAMES = {0: "Heuristic", 1: "Linear", 2: "MCTS", 3: "FlatMC",
                4: "FastFlatMC", 5: "FastFlatMC-lin", 6: "WideFlatMC"}
-
-
-def overrides_for(preset):
-    """Per-card stat/keyword/speed overrides: diff preset.cards vs canonical registry."""
-    p = get_preset(preset)
-    ov = {}
-    for name, cd in p.cards.items():
-        base = CANON.get(name)
-        if base is None:
-            continue
-        o = {}
-        if cd.attack != base.attack:
-            o["attack"] = cd.attack
-        if cd.vitality != base.vitality:
-            o["vitality"] = cd.vitality
-        if cd.durability != base.durability:
-            o["durability"] = cd.durability
-        if cd.speed != base.speed:
-            o["speed"] = cd.speed
-        add = set(cd.keywords) - set(base.keywords)
-        rem = set(base.keywords) - set(cd.keywords)
-        if add:
-            o["kw_add"] = list(add)
-        if rem:
-            o["kw_remove"] = list(rem)
-        if o:
-            ov[name] = o
-    return ov
 
 
 def wilson(w, n, z=1.96):
@@ -70,9 +38,20 @@ def wilson(w, n, z=1.96):
     return (p, max(0.0, c - h), min(1.0, c + h))
 
 
-def run_matrix(version, agent, n, faithful=True):
+def run_matrix(version, agent, n, faithful=True, *, all_archetypes=False, decklists=None):
     p = get_preset(version)
-    names = p.names
+    names = list(p.decks) if all_archetypes else p.names
+    decks = p.decks
+    if decklists is not None:
+        decks = {}
+        for name in names:
+            cards = decklists[name]
+            spec = p.decks[name]
+            if (sum(cards.values()) != 40 or any(not 1 <= copies <= 3 for copies in cards.values())
+                    or any(card not in p.cards or p.cards[card].is_token
+                           or p.cards[card].faction not in (spec['color'], 'Neutral') for card in cards)):
+                raise ValueError(f"Invalid optimized list for {name} in {version}")
+            decks[name] = {**spec, "cards": cards}
     flags = p.rule_flags if faithful else None
     ov = overrides_for(version) if faithful else None
     seeds = list(range(n))
@@ -81,7 +60,7 @@ def run_matrix(version, agent, n, faithful=True):
         for j, nB in enumerate(names):
             if i >= j:
                 continue
-            dA, dB = p.decks[nA], p.decks[nB]
+            dA, dB = decks[nA], decks[nB]
             half = n // 2
             r0 = sim_core.play_batch(dA["cards"], dA["color"], agent,
                                      dB["cards"], dB["color"], agent, seeds[:half], flags, ov)
@@ -95,19 +74,29 @@ def run_matrix(version, agent, n, faithful=True):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="v11")
+    ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
     ap.add_argument("--agent", type=int, default=1, choices=list(AGENT_NAMES))
     ap.add_argument("-n", "--games", type=int, default=1000, help="games per pairing")
+    ap.add_argument("--all-archetypes", action="store_true", help="include all lists, even if the preset's default field was smaller")
+    ap.add_argument("--optimized-from", type=Path, help="use the frozen optimized lists from a co-optimizer JSON report")
     ap.add_argument("--unfaithful", action="store_true",
-                    help="use v11 default rules/cards instead of the preset's own")
+                    help="use the canonical Rust rules/cards instead of the preset's own")
     args = ap.parse_args()
+    if args.games < 2 or args.games % 2:
+        ap.error("--games must be a positive even number for balanced seats")
 
     t = time.time()
-    names, wins, n = run_matrix(args.version, args.agent, args.games, faithful=not args.unfaithful)
+    try:
+        decklists = json.loads(args.optimized_from.read_text())["optimized"] if args.optimized_from else None
+        names, wins, n = run_matrix(args.version, args.agent, args.games, faithful=not args.unfaithful,
+                                    all_archetypes=args.all_archetypes, decklists=decklists)
+    except (OSError, ValueError, KeyError) as e:
+        ap.error(str(e))
     dt = time.time() - t
 
     print(f"\n{args.version} | agent={AGENT_NAMES[args.agent]} | {n} games/pairing | "
-          f"{'faithful rules+cards' if not args.unfaithful else 'v11 default rules'} | {dt:.1f}s\n")
+          f"{'optimized lists' if decklists is not None else 'shipped lists'} | "
+          f"{'preset cards/rules' if not args.unfaithful else 'canonical Rust cards/rules'} | {dt:.1f}s\n")
 
     # Per-cell matrix (row win% vs col).
     w = max(len(x) for x in names)

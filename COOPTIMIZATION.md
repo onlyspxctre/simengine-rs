@@ -1,10 +1,12 @@
-# v11 deck co-optimization
+# Deck co-optimization
 
-Run from `card-game-simengine-rs` with the release extension installed (`maturin develop --release --locked` in the project virtualenv). This runner uses the adjacent Python repo's v11 card and deck data and the active card list in `../card_game.tex`. It includes **Control Ankhena** without changing the ordinary v11 preset or any shipped deck.
+Run from `card-game-simengine-rs` with the release extension installed (`maturin develop --release --locked` in the project virtualenv). The runner loads the adjacent Python repo's selected preset (`--version v11` or `--version v12`, default v12) and uses the active card list in `../card_game.tex` for swap eligibility. It includes **Control Ankhena** in both versions without modifying any shipped lists.
+
+To run with archived v11 cards on the current engine:
 
 ```sh
 RAYON_NUM_THREADS=12 PYTHONHASHSEED=0 .venv/bin/python python/co_optimize.py \
-  --seconds 60 --holdout-games 4000 --python-games 600 \
+  --version v11 --seconds 60 --holdout-games 4000 --python-games 600 \
   --output results/coopt-v11-60s.json
 ```
 
@@ -18,7 +20,7 @@ The JSON includes full starting and final deck lists, accepted swaps, and raw wi
 
 Python validation is optional (`--python-games 0` skips it). It uses Python's own Linear policy, not Rust Linear inside the Python engine. A gain on both makes a candidate more interesting for playtesting; it does not establish tabletop balance. This is a local search, not a guarantee of optimal lists, and it does not enforce archetype identity beyond faction and starting deck.
 
-The [recorded run](results/coopt-v11-60s.json) used Rust `2e1d54e` and Python `571e520`. It completed four rounds with 20 accepted swaps. All five candidates improved against the shipped field on the three holdout panels. Against fellow optimized lists, Rust Linear favored Control Arcadia (78.0% average), while native Python Linear favored Aggro Legion (61.6%) and put Control Ankhena last (22.1%). For the same search, use `--seconds 0 --rounds 4` in place of `--seconds 60`.
+The [recorded run](results/coopt-v11-60s.json) used Rust `2e1d54e` and Python `571e520`. It completed four rounds with 20 accepted swaps. All five candidates improved against the shipped field on the three holdout panels. Against fellow optimized lists, Rust Linear favored Control Arcadia (78.0% average), while native Python Linear favored Aggro Legion (61.6%) and put Control Ankhena last (22.1%). On the recorded revisions, use `--seconds 0 --rounds 4` in place of `--seconds 60` to select the same round count.
 
 To run the optimizer tests:
 

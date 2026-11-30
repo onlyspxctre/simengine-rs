@@ -109,7 +109,7 @@ pub static REGISTRY: &[CardEntry] = &[
 
     // --- Tokens ---
     CardEntry { def: CardDef { attack: 1, vitality: 1, keywords: Keywords(HASTE | FS | EVA), is_token: true, ..base(8, "The Grim Reaper", Neutral, Patron, 0, 0, Slow) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { attack: 0, vitality: 3, is_token: true, ..base(9, "Mana Shield Token", Arcadia, Patron, 0, 0, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 0, vitality: 2, is_token: true, ..base(9, "Mana Shield Token", Arcadia, Patron, 0, 0, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 10, vitality: 10, keywords: Keywords(CB), is_token: true, ..base(10, "Cosmic Eradicator", Arcadia, Patron, 0, 0, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { is_token: true, ..base(11, "Prismatic Crystal", Neutral, Spell, 0, 0, Instant) }, hooks: &PRISMATIC },
 
@@ -164,7 +164,7 @@ pub static REGISTRY: &[CardEntry] = &[
     // --- Arcadia spells ---
     CardEntry { def: base(48, "Mana Shield", Arcadia, Spell, 1, 0, Instant), hooks: &MANA_SHIELD },
     CardEntry { def: base(49, "Mana Slice", Arcadia, Spell, 1, 0, Instant), hooks: &MANA_SLICE },
-    CardEntry { def: CardDef { card_type: "Mind", ..base(50, "Repress", Arcadia, Spell, 1, 0, Slow) }, hooks: &REPRESS },
+    CardEntry { def: CardDef { card_type: "Mind", ..base(50, "Repress", Arcadia, Spell, 1, 1, Slow) }, hooks: &REPRESS },
     CardEntry { def: CardDef { card_type: "Corrupt, Mind", ..base(51, "Mind Scramble", Arcadia, Spell, 2, 0, Fast) }, hooks: &VANILLA },
     CardEntry { def: CardDef { card_type: "Mind", ..base(52, "Retrospection", Arcadia, Spell, 1, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: base(53, "Ancient Prophecy", Arcadia, Spell, 2, 1, Slow), hooks: &PROPHECY },
@@ -172,7 +172,7 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { card_type: "Mind", ..base(55, "Flash of Knowledge", Arcadia, Spell, 2, 2, Fast) }, hooks: &FOK },
     CardEntry { def: CardDef { spell_subtype: SpellSubtype::Arena, ..base(56, "Lightning", Arcadia, Spell, 5, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { card_type: "Corrupt", ..base(57, "Banish", Arcadia, Spell, 3, 2, Fast) }, hooks: &BANISH },
-    CardEntry { def: CardDef { card_type: "Celestial", ..base(58, "Meteor Shower", Arcadia, Spell, 7, 0, Slow) }, hooks: &METEOR },
+    CardEntry { def: CardDef { card_type: "Celestial", ..base(58, "Meteor Shower", Arcadia, Spell, 8, 0, Slow) }, hooks: &METEOR },
     CardEntry { def: CardDef { card_type: "Celestial", ..base(59, "Galactic Collapse", Arcadia, Spell, 10, 0, Slow) }, hooks: &GALACTIC },
 
     // --- Arcadia patrons ---
@@ -180,7 +180,7 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { attack: 1, vitality: 2, ..base(61, "Manaborn Centipede", Arcadia, Patron, 1, 0, Slow) }, hooks: &CENTIPEDE },
     CardEntry { def: CardDef { attack: 2, vitality: 2, card_type: "Golem", ..base(62, "Beta Defender", Arcadia, Patron, 2, 0, Instant) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 1, vitality: 3, ..base(63, "Clairvoyant Mage", Arcadia, Patron, 1, 1, Slow) }, hooks: &CLAIRVOYANT },
-    CardEntry { def: CardDef { attack: 3, vitality: 3, keywords: Keywords(SG), ..base(64, "Null Golem", Arcadia, Patron, 2, 1, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { attack: 2, vitality: 2, keywords: Keywords(SG), ..base(64, "Null Golem", Arcadia, Patron, 2, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 8, vitality: 8, ..base(65, "Alpha Defender", Arcadia, Patron, 6, 0, Instant) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 0, vitality: 8, card_type: "Golem", ..base(66, "Omega Defender", Arcadia, Patron, 4, 4, Instant) }, hooks: &VANILLA },
 ];

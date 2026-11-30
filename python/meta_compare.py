@@ -15,17 +15,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
-import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)  # our python/ dir first, so run_sim resolves to our runner
-sys.path.insert(1, os.path.abspath(os.path.join(HERE, "..", "..", "card-game-simengine")))
-
-import sim_core  # noqa: E402
-from presets import get_preset  # noqa: E402
-from run_sim import overrides_for, AGENT_NAMES  # noqa: E402
+import sim_core
+from run_sim import AGENT_NAMES
+from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 
 def avg_matrix(version, agent, n):
@@ -54,7 +48,7 @@ def avg_matrix(version, agent, n):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="v11")
+    ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
     ap.add_argument("--agents", default="0,1,4,6",
                     help="comma-separated agent codes (default heuristic,linear,fastflatmc,wideflatmc)")
     ap.add_argument("-n", "--games", type=int, default=600, help="games per pairing per agent")

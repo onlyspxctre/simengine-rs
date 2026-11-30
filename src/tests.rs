@@ -95,7 +95,7 @@ mod rules {
         let deck_len = gs.players[0].main_deck.len();
         apply_action(&mut gs, 0, pay_with_hand(1, cost_uid), &NoResp, &NoResp);
         let p = &gs.players[0];
-        assert_eq!(p.sources_tapped, 1);
+        assert_eq!(p.sources_tapped, 2);
         assert_eq!(p.exile[0].uid, cost_uid);
         assert_eq!(p.graveyard[0].uid, repress);
         assert_eq!(p.main_deck.len(), deck_len - 2);
@@ -117,7 +117,7 @@ mod rules {
         let deck_len = gs.players[0].main_deck.len();
         apply_action(&mut gs, 0, pay_with_hand(0, cost_uid), &NoResp, &CounterRepress);
         let p = &gs.players[0];
-        assert_eq!(p.sources_tapped, 1);
+        assert_eq!(p.sources_tapped, 2);
         assert!(p.hand.is_empty());
         assert_eq!(p.exile[0].uid, cost_uid);
         assert_eq!(p.main_deck.len(), deck_len + 1);
@@ -779,7 +779,7 @@ mod rules {
         assert_eq!(gs.players[0].vitality, 29);
     }
 
-    // --- Mana Shield summons two 0/3 tokens; cost scales with sources ---
+    // --- Mana Shield summons two 0/2 tokens in v12; cost scales with sources ---
     #[test]
     fn mana_shield_tokens() {
         let mut gs = dummy();
@@ -790,7 +790,71 @@ mod rules {
         let ms = give(&mut gs, 1, "Mana Shield");
         play(&mut gs, 1, ms, 0);
         assert_eq!(gs.players[1].board.len(), 2);
-        assert!(gs.players[1].board.iter().all(|p| p.vitality == 3 && p.base_attack == 0));
+        assert!(gs.players[1].board.iter().all(|p| p.vitality == 2 && p.base_attack == 0));
+    }
+
+    #[test]
+    fn v11_overrides_restore_costs_and_stats_against_v12_defaults() {
+        use crate::state::CardOverride;
+
+        for archived in [false, true] {
+            let mut gs = dummy();
+            if archived {
+                gs.overrides.insert(id("Repress"), CardOverride { gray_cost: Some(0), ..Default::default() });
+                gs.overrides.insert(id("Meteor Shower"), CardOverride { colored_cost: Some(7), ..Default::default() });
+                gs.overrides.insert(id("Mana Shield Token"), CardOverride { vitality: Some(3), ..Default::default() });
+                gs.overrides.insert(id("Null Golem"), CardOverride { attack: Some(3), vitality: Some(3), ..Default::default() });
+            }
+            gs.players[0].sources_total = 1;
+            give(&mut gs, 0, "Repress");
+            let payment = give(&mut gs, 0, "Time Passage");
+            let cast = pay_with_hand(0, payment);
+            assert_eq!(legal_actions(&gs, 0).contains(&cast), archived);
+            apply_action(&mut gs, 0, cast, &NoResp, &NoResp);
+            assert_eq!(gs.players[0].exile.len(), usize::from(archived));
+            if !archived {
+                gs.players[0].floating_neutral = 1;
+                apply_action(&mut gs, 0, cast, &NoResp, &NoResp);
+                assert_eq!(gs.players[0].exile[0].uid, payment);
+                assert_eq!(gs.players[0].floating_neutral, 0);
+            }
+
+            gs.players[0].sources_total = 7;
+            gs.players[0].sources_tapped = 0;
+            gs.players[0].hand.clear();
+            let meteor = give(&mut gs, 0, "Meteor Shower");
+            assert_eq!(legal_actions(&gs, 0).contains(&Action::play(0)), archived);
+            play(&mut gs, 0, meteor, 0);
+            assert_eq!(gs.players[1].vitality, if archived { 25 } else { 30 });
+            if !archived {
+                gs.players[0].sources_total = 8;
+                play(&mut gs, 0, meteor, 0);
+                assert_eq!(gs.players[1].vitality, 25);
+            }
+
+            gs.players[0].sources_tapped = 0;
+            let shield = give(&mut gs, 0, "Mana Shield");
+            play(&mut gs, 0, shield, 0);
+            let stat = if archived { 3 } else { 2 };
+            assert_eq!(gs.players[0].board.len(), 2);
+            assert!(gs.players[0].board.iter().all(|pt| pt.vitality == stat));
+            let golem = give(&mut gs, 0, "Null Golem");
+            play(&mut gs, 0, golem, 0);
+            let pt = gs.players[0].board.last().unwrap();
+            assert_eq!((pt.vitality, pt.current_attack(&gs)), (stat, stat));
+            assert!(pt.has_keyword(Keywords::SPELLGUARD));
+        }
+    }
+
+    #[test]
+    fn dynamic_cost_uses_archived_printed_cost_as_its_base() {
+        let mut gs = dummy();
+        let dragon = id("Slumbering Dragon");
+        gs.overrides.insert(dragon, crate::state::CardOverride { colored_cost: Some(12), ..Default::default() });
+        let uid = gs.new_uid();
+        gs.move_to_graveyard(0, CardInst { uid, id: id("Time Passage"), owner: 0, wither_penalty: 0 });
+        assert_eq!(gs.printed_total_cost(dragon), 12);
+        assert_eq!(gs.card_cost(0, dragon), (11, 0));
     }
 
     // --- Destroyer mills to empty -> skips opponent turn; Entropic swaps gy/deck ---

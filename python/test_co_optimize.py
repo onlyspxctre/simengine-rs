@@ -1,11 +1,12 @@
 import unittest
 
-from co_optimize import PRESET, WORKSPACE, Referee, card_pools, check_deck, get_preset, holdouts, opponents, swaps
+from co_optimize import WORKSPACE, Referee, card_pools, check_deck, get_preset, holdouts, opponents, swaps
+from sim_presets import CURRENT_VERSION, overrides_for
 
 
 class CoOptimizeTests(unittest.TestCase):
-    def test_v11_field_and_swap_legality(self):
-        p = get_preset(PRESET)
+    def test_current_field_and_swap_legality(self):
+        p = get_preset(CURRENT_VERSION)
         self.assertIn("Control Ankhena", p.decks)
         colors = {spec["color"] for spec in p.decks.values()}
         pools = card_pools(p, colors, WORKSPACE / "card_game.tex")
@@ -21,6 +22,16 @@ class CoOptimizeTests(unittest.TestCase):
                 delta = {k: trial.get(k, 0) - stock.get(k, 0) for k in trial.keys() | stock.keys()}
                 self.assertEqual({k: v for k, v in delta.items() if v}, {cut: -1, add: 1})
             self.assertEqual(stock, before)
+
+    def test_v11_archived_overrides_and_canonical_v12(self):
+        self.assertEqual(overrides_for("v12"), {})
+        self.assertEqual(overrides_for("v11"), {
+            "Mana Shield Token": {"vitality": 3},
+            "Repress": {"gray_cost": 0},
+            "Meteor Shower": {"colored_cost": 7},
+            "Null Golem": {"attack": 3, "vitality": 3},
+        })
+        self.assertEqual(overrides_for("v2")["Slumbering Dragon"]["colored_cost"], 12)
 
     def test_archive_deduplicates_per_archetype(self):
         shipped = {"a": {"old a": 40}, "b": {"old b": 40}, "c": {"old c": 40}}

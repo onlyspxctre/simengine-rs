@@ -150,19 +150,19 @@ impl Policy for LinearPolicy {
             .hand
             .iter()
             .enumerate()
-            .filter(|(_, c)| card_def(c.id).total_cost() > 3)
+            .filter(|(_, c)| gs.printed_total_cost(c.id) > 3)
             .map(|(i, _)| i)
             .collect()
     }
     fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
-        idx.sort_by_key(|&i| card_def(gs.players[pidx].hand[i].id).total_cost());
+        idx.sort_by_key(|&i| gs.printed_total_cost(gs.players[pidx].hand[i].id));
         idx.into_iter().take(n).collect()
     }
-    fn sand_monster(&self, _gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
+    fn sand_monster(&self, gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
         let d = card_def(spell_id);
         matches!(d.name, "Meteor Shower" | "Banish" | "Flame Spear" | "Ancient Prophecy"
-            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || d.total_cost() >= 3
+            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || gs.printed_total_cost(spell_id) >= 3
     }
     fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {
         matches!(name, "The Godrays" | "Shifting Entropy" | "Warped Reality" | "Lightning")

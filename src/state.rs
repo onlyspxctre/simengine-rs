@@ -210,7 +210,7 @@ impl Player {
     }
 }
 
-/// Rule flags (the versioned balance knobs). Defaults = v10/v11 canonical.
+/// Versioned rules; v12 keeps the v11 rule flags and changes printed cards.
 #[derive(Clone, Copy)]
 pub struct Flags {
     pub godrays_hardened: i32,
@@ -238,7 +238,6 @@ pub struct Flags {
 
 impl Default for Flags {
     fn default() -> Self {
-        // v11 canonical (same as v10 defaults).
         Flags {
             godrays_hardened: 2,
             time_passage_dmg: 3,
@@ -319,10 +318,11 @@ pub struct GameState {
     pub overrides: std::collections::HashMap<CardId, CardOverride>,
 }
 
-/// Per-card override applied at summon/equip and for speed legality. None fields
-/// keep the registry default.
+/// Per-game printed card overrides. None fields keep the registry default.
 #[derive(Clone, Copy, Default)]
 pub struct CardOverride {
+    pub colored_cost: Option<i32>,
+    pub gray_cost: Option<i32>,
     pub attack: Option<i32>,
     pub vitality: Option<i32>,
     pub durability: Option<i32>,

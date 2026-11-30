@@ -158,7 +158,7 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             let c = &gs.players[pidx].hand[*hand_idx];
             let extra_cost = match exile {
                 Some(ExileCost::Hand(uid)) => gs.players[pidx].hand.iter()
-                    .find(|c| c.uid == *uid).map_or(0.0, |c| 0.05 * c.def().total_cost() as f32),
+                    .find(|c| c.uid == *uid).map_or(0.0, |c| 0.05 * gs.printed_total_cost(c.id) as f32),
                 _ => 0.0,
             };
             let base = play_value(gs, pidx, c.id) - extra_cost;
@@ -262,7 +262,7 @@ fn play_value(gs: &GameState, pidx: usize, id: CardId) -> f32 {
         return if gs.players[pidx].vitality <= 24 { 6.0 } else { 4.0 };
     }
     // Default: curve out, bump patrons for board presence.
-    let base = d.total_cost() as f32;
+    let base = gs.printed_total_cost(id) as f32;
     let kind_bump = match d.kind {
         Kind::Patron => 2.0,
         Kind::Weapon => 2.5, // weapons (Sand Spear/Kingslayer) are strong tempo/threats
@@ -368,7 +368,7 @@ impl Policy for HeuristicPolicy {
             .hand
             .iter()
             .enumerate()
-            .filter(|(_, c)| card_def(c.id).total_cost() > 3)
+            .filter(|(_, c)| gs.printed_total_cost(c.id) > 3)
             .map(|(i, _)| i)
             .collect()
     }
@@ -376,7 +376,7 @@ impl Policy for HeuristicPolicy {
     fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
         // Discard the cheapest cards (keep impactful ones).
         let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
-        idx.sort_by_key(|&i| card_def(gs.players[pidx].hand[i].id).total_cost());
+        idx.sort_by_key(|&i| gs.printed_total_cost(gs.players[pidx].hand[i].id));
         idx.into_iter().take(n).collect()
     }
 
@@ -384,11 +384,11 @@ impl Policy for HeuristicPolicy {
         heuristic_block_plan(gs, pidx, attackers)
     }
 
-    fn sand_monster(&self, _gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
+    fn sand_monster(&self, gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
         // Counter high-impact or expensive spells.
         let d = card_def(spell_id);
         matches!(d.name, "Meteor Shower" | "Banish" | "Flame Spear" | "Ancient Prophecy"
-            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || d.total_cost() >= 3
+            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || gs.printed_total_cost(spell_id) >= 3
     }
 
     fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {

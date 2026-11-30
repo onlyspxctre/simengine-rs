@@ -25,7 +25,7 @@ For simulations, the existing shared combat policy now has some of the newly leg
 - **Attack and block choice:** Agents don't get to declare arbitrary subsets or order attacks freely, Feeble forced blocks are missing, and the current Vindicator implementation automatically picks a target rather than offering all choices and a pass. These are game action-space gaps, not just heuristic weights.
 - **Predict and zones:** Scholar, Clairvoyant Mage, Ancient Prophecy and Mind Scramble still lack full Predict choices; Ancient Prophecy uses a fixed 6 damage. Retrospection, Drakespotter's temporary play permission, and Junk Golem's graveyard play are incomplete. Banish's target enumeration covers the board cards the simulator represents, not other possible interpretations of the printed “ANYTHING.”
 - **Other explicit options:** Shackling Chains does not select three distinct targets. Lightning does not offer the printed 12-damage arena destruction option. Several Bloom/Choose One cards still use automatic choices (e.g. Sentinel of Ritual, Dustbound Scavenger, Destroyer of Timelines).
-- **Simulation policy and historical presets:** Legal play is not necessarily good play. The built-in agents now honor terminal results in their main-phase model, but that model still does not simulate all opposing interrupts. The 70-turn adjudication is a simulator convention, not a printed win rule. Older preset mana-cost overrides are not fully represented in the Rust batch API.
+- **Simulation policy and historical presets:** Legal play is not necessarily good play. The built-in agents now honor terminal results in their main-phase model, but that model still does not simulate all opposing interrupts. The 70-turn adjudication is a simulator convention, not a printed win rule. The batch API now carries archived printed mana costs, but older presets still have unmodeled rule interactions.
 
 ## Same-lists check after the fixes
 
@@ -37,12 +37,13 @@ After rebuilding with `maturin develop --release --locked`, the Rust self-play r
 PYTHONPATH=python RAYON_NUM_THREADS=8 .venv/bin/python - <<'PY'
 import json
 from functools import partial
-from co_optimize import HOLDOUT_BLOCK, Referee, get_preset, rust_batch
+from co_optimize import HOLDOUT_BLOCK, Referee, get_preset, overrides_for, rust_batch
 
 with open('results/coopt-v11-60s.json') as f:
     run = json.load(f)
 field, name = run['optimized'], 'Control Arcadia'
-ref = Referee(field, partial(rust_batch, run['colors'], get_preset('v11').rule_flags))
+ref = Referee(field, partial(rust_batch, run['colors'], get_preset('v11').rule_flags,
+                             overrides=overrides_for('v11'))
 for agent in (1, 0):  # Linear, Heuristic
     wins = {opp: ref.wins(name, field[name], opp, deck, agent, 4000, run['seed'] + HOLDOUT_BLOCK)
             for opp, deck in field.items() if opp != name}

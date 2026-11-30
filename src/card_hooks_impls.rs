@@ -147,10 +147,9 @@ impl CardHooks for SlumberingDragon {
     fn on_bloom(&self, gs: &mut GameState, pidx: usize, uid: u32) {
         gs.grant_slumber(pidx, uid, 3);
     }
-    fn cost_override(&self, gs: &GameState, pidx: usize) -> Option<(i32, i32)> {
-        // Costs (10 - cards in graveyard) blue, min 0.
+    fn cost_override(&self, gs: &GameState, pidx: usize, (colored, gray): (i32, i32)) -> Option<(i32, i32)> {
         let gy = gs.players[pidx].graveyard.len() as i32;
-        Some(((10 - gy).max(0), 0))
+        Some(((colored - gy).max(0), gray))
     }
 }
 
@@ -277,7 +276,7 @@ impl CardHooks for ManaShield {
             gs.summon_patron(pidx, id);
         }
     }
-    fn cost_override(&self, gs: &GameState, pidx: usize) -> Option<(i32, i32)> {
+    fn cost_override(&self, gs: &GameState, pidx: usize, _printed: (i32, i32)) -> Option<(i32, i32)> {
         // Costs (sources - 6) colored, min 1.
         let c = (gs.players[pidx].sources_total - 6).max(1);
         Some((c, 0))
@@ -489,14 +488,13 @@ impl CardHooks for ManabornCentipede {
 
 pub struct VengefulDragon;
 impl CardHooks for VengefulDragon {
-    fn cost_override(&self, gs: &GameState, pidx: usize) -> Option<(i32, i32)> {
+    fn cost_override(&self, gs: &GameState, pidx: usize, (colored, gray): (i32, i32)) -> Option<(i32, i32)> {
         let dragons_in_gy = gs.players[pidx]
             .graveyard
             .iter()
             .filter(|c| c.def().is_dragon)
             .count() as i32;
-        let gray = (20 - dragons_in_gy).max(0);
-        Some((0, gray))
+        Some((colored, (gray - dragons_in_gy).max(0)))
     }
 }
 

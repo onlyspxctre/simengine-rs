@@ -25,12 +25,13 @@ PYTHONPATH=python RAYON_NUM_THREADS=8 .venv/bin/python - <<'PY'
 import json
 from functools import partial
 from itertools import combinations
-from co_optimize import HOLDOUT_BLOCK, Referee, get_preset, rust_batch
+from co_optimize import HOLDOUT_BLOCK, Referee, get_preset, overrides_for, rust_batch
 
 with open('results/coopt-v11-60s.json') as f:
     run = json.load(f)
 field = run['optimized']
-ref = Referee(field, partial(rust_batch, run['colors'], get_preset('v11').rule_flags))
+ref = Referee(field, partial(rust_batch, run['colors'], get_preset('v11').rule_flags,
+                             overrides=overrides_for('v11'))
 for a, b in combinations(field, 2):
     w = ref.wins(a, field[a], b, field[b], 1, 4000, run['seed'] + HOLDOUT_BLOCK)
     print(f'{a} vs {b}: {w / 4000:.2%}')

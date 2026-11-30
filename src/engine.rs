@@ -118,12 +118,20 @@ impl GameState {
     }
 
     // --- Mana ---
-    pub fn card_cost(&self, pidx: usize, id: CardId) -> (i32, i32) {
-        if let Some((c, g)) = card_hooks(id).cost_override(self, pidx) {
-            return (c, g);
-        }
+    pub fn printed_card_cost(&self, id: CardId) -> (i32, i32) {
         let d = card_def(id);
-        (d.colored_cost, d.gray_cost)
+        let o = self.overrides.get(&id).copied().unwrap_or_default();
+        (o.colored_cost.unwrap_or(d.colored_cost), o.gray_cost.unwrap_or(d.gray_cost))
+    }
+
+    pub fn printed_total_cost(&self, id: CardId) -> i32 {
+        let (colored, gray) = self.printed_card_cost(id);
+        colored + gray
+    }
+
+    pub fn card_cost(&self, pidx: usize, id: CardId) -> (i32, i32) {
+        let printed = self.printed_card_cost(id);
+        card_hooks(id).cost_override(self, pidx, printed).unwrap_or(printed)
     }
     pub fn can_pay(&self, pidx: usize, colored: i32, gray: i32) -> bool {
         let p = &self.players[pidx];
@@ -1061,7 +1069,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
             let drawn = gs.draw_card(atk);
             if drawn.is_some() && gs.winner.is_none() {
                 let cost = if gs.flags.outrider_cost_is_drawn {
-                    gs.players[atk].hand.last().map(|c| card_def(c.id).total_cost()).unwrap_or(4)
+                    gs.players[atk].hand.last().map(|c| gs.printed_total_cost(c.id)).unwrap_or(4)
                 } else {
                     4
                 };

@@ -1,6 +1,6 @@
-"""Co-optimize the five v11 lists with Rust batch games; leave presets untouched.
+"""Co-optimize the five v11 or v12 lists with Rust batch games.
 
-    python python/co_optimize.py --seconds 60 --python-games 400 --output results/coopt-v11.json
+    python python/co_optimize.py --version v12 --seconds 60 --python-games 400
 
 Search time excludes holdouts. A round's swaps are committed together, so no
 list gets to optimize against a list updated earlier in that same round. For a
@@ -18,18 +18,13 @@ import os
 from pathlib import Path
 import random
 import re
-import sys
 import time
 
-WORKSPACE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(WORKSPACE / "card-game-simengine"))
-
-from presets import get_preset  # noqa: E402
-import sim_core  # noqa: E402
+import sim_core
+from sim_presets import CURRENT_VERSION, WORKSPACE, get_preset, overrides_for
 
 JUDGES = (1, 0)  # Linear first, Heuristic second
 AGENT_NAMES = {1: "Linear", 0: "Heuristic"}
-PRESET = "v11"  # Older presets have mana-cost differences Rust overrides do not carry yet.
 DECK_SIZE = 40
 MAX_COPIES = 3
 BLOCK = 1_000_000_000  # disjoint search stages and holdout seed ranges
@@ -37,7 +32,7 @@ HOLDOUT_BLOCK = BLOCK * 1_000_000
 
 
 def card_pools(preset, colors, rules_path):
-    # Only uncommented printed cards are eligible. The v11 registry still holds
+    # Only uncommented printed cards are eligible. The registry still holds
     # older cards (e.g. Chained Dragon and Galactic Collapse) for legacy presets.
     printed = set(re.findall(r"^[ \t]*\\item\s+\\textbf\{([^{}]+)\}", rules_path.read_text(), re.M))
     rust_names = {card["name"] for card in sim_core.dump_cards()}
@@ -97,8 +92,8 @@ class Referee:
         return r0 + half - r1
 
 
-def rust_batch(colors, flags, a, da, b, db, agent, seeds):
-    results = sim_core.play_batch(da, colors[a], agent, db, colors[b], agent, list(seeds), flags)
+def rust_batch(colors, flags, a, da, b, db, agent, seeds, *, overrides):
+    results = sim_core.play_batch(da, colors[a], agent, db, colors[b], agent, list(seeds), flags, overrides)
     return results.count(0)
 
 
@@ -107,8 +102,8 @@ def python_chunk(task):
     from engine import GameState
     from linear_agent import LinearAgent
 
-    a, da, b, db, seeds = task
-    p = get_preset(PRESET)
+    version, a, da, b, db, seeds = task
+    p = get_preset(version)
     colors = p.decks[a]["color"], p.decks[b]["color"]
     wins = 0
     for seed in seeds:
@@ -120,9 +115,9 @@ def python_chunk(task):
     return wins
 
 
-def python_batch(ex, a, da, b, db, agent, seeds):
+def python_batch(ex, version, a, da, b, db, agent, seeds):
     assert agent == 1
-    tasks = ((a, da, b, db, seeds[i:i+16]) for i in range(0, len(seeds), 16))
+    tasks = ((version, a, da, b, db, seeds[i:i+16]) for i in range(0, len(seeds), 16))
     return sum(ex.map(python_chunk, tasks))
 
 
@@ -235,13 +230,15 @@ def show_holdouts(label, result):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", choices=("v11", "v12"), default=CURRENT_VERSION)
     ap.add_argument("--seconds", type=float, default=60, help="search budget; 0 with --rounds disables the timer")
     ap.add_argument("--rounds", type=int, help="optional cap on search rounds")
     ap.add_argument("--seed", type=int, default=11_000_000)
     ap.add_argument("--holdout-games", type=int, default=4000, help="fresh games/pair per Rust judge")
     ap.add_argument("--python-games", type=int, default=0, help="optional fresh games/pair under native Python Linear")
-    ap.add_argument("--output", type=Path, default=Path("coopt-v11.json"))
+    ap.add_argument("--output", type=Path)
     args = ap.parse_args()
+    output = args.output or Path(f"coopt-{args.version}.json")
     if not 0 <= args.seconds < float('inf') or (args.rounds is not None and not 1 <= args.rounds <= 1000) or not (args.seconds or args.rounds):
         ap.error("use a positive time budget or a round cap (1–1000)")
     if not 0 <= args.seed < 2**32:
@@ -250,16 +247,16 @@ def main():
         if not 2 <= n <= 99_998 or n % 2:
             ap.error("holdout game counts must be positive even numbers below 100,000 (or 0 to skip Python)")
 
-    p = get_preset(PRESET)
-    # v11's ordinary matrix excludes Control Ankhena, but v11 has its legal list.
+    p = get_preset(args.version)
+    # Keep all five lists even when the archived four-deck v11 matrix omitted one.
     shipped = {name: dict(sorted(spec["cards"].items())) for name, spec in p.decks.items()}
     colors = {name: p.decks[name]["color"] for name in shipped}
     rules_path = WORKSPACE / "card_game.tex"
     pools = card_pools(p, set(colors.values()), rules_path)
     for name, cards in shipped.items():
         check_deck(cards, pools[colors[name]])
-    judge = Referee(shipped, partial(rust_batch, colors, p.rule_flags))
-    print(f"v11: {', '.join(shipped)} | {args.seconds:g}s search budget", flush=True)
+    judge = Referee(shipped, partial(rust_batch, colors, p.rule_flags, overrides=overrides_for(p.version)))
+    print(f"{p.version}: {', '.join(shipped)} | {args.seconds:g}s search budget", flush=True)
     optimized, history, elapsed = search(judge, shipped, colors, pools, args.seconds, args.rounds, args.seed)
     print(f"Search finished in {elapsed:.1f}s, {len(history)} completed rounds with accepted swaps.", flush=True)
     for name, cards in optimized.items():
@@ -270,22 +267,22 @@ def main():
         label = "Rust " + AGENT_NAMES[agent]
         scores[label] = holdouts(judge, shipped, optimized, agent, args.holdout_games, base_seed)
         show_holdouts(label, scores[label])
-    report = {"preset": PRESET, "seed": args.seed, "search_seconds": round(elapsed, 3),
+    report = {"preset": p.version, "seed": args.seed, "search_seconds": round(elapsed, 3),
               "rounds": history, "colors": colors, "shipped": shipped,
               "optimized": optimized, "holdouts": scores}
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n")
-    print(f"\nSaved lists, accepted swaps, and Rust holdouts: {args.output}", flush=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"\nSaved lists, accepted swaps, and Rust holdouts: {output}", flush=True)
 
     if args.python_games:
         print("\nValidating in the native Python engine...", flush=True)
         with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1), mp_context=get_context("spawn")) as ex:
-            py_ref = Referee(shipped, partial(python_batch, ex))
+            py_ref = Referee(shipped, partial(python_batch, ex, p.version))
             label = "Python Linear"
             scores[label] = holdouts(py_ref, shipped, optimized, 1, args.python_games, base_seed + BLOCK)
             show_holdouts(label, scores[label])
-        args.output.write_text(json.dumps(report, indent=2) + "\n")
-        print(f"\nAdded Python holdouts to {args.output}")
+        output.write_text(json.dumps(report, indent=2) + "\n")
+        print(f"\nAdded Python holdouts to {output}")
 
 
 if __name__ == "__main__":

@@ -26,8 +26,9 @@ pub trait CardHooks: Sync {
     fn on_enrage(&self, _gs: &mut GameState, _pidx: usize, _self_uid: u32, _dmg: i32) {}
 
     /// Static cost modifier (e.g. Vengeful Dragon, Mana Shield, Slumbering Dragon).
-    /// Returns (colored, gray) override, or None to use the printed cost.
-    fn cost_override(&self, _gs: &GameState, _pidx: usize) -> Option<(i32, i32)> {
+    /// `printed` is the cost from the game preset, before dynamic modifiers.
+    /// Returns the payable cost, or None to use `printed` unchanged.
+    fn cost_override(&self, _gs: &GameState, _pidx: usize, _printed: (i32, i32)) -> Option<(i32, i32)> {
         None
     }
 }
