@@ -513,6 +513,24 @@ pub fn play_out(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
     gs.winner.unwrap()
 }
 
+/// Finish a game after the active player explicitly chose `Action::Pass`
+/// (ends the current action phase immediately instead of letting the rollout
+/// policy play more actions this turn).
+pub fn play_out_after_pass(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) -> usize {
+    if gs.winner.is_none() {
+        end_phase(gs, pidx, a0, a1);
+        if gs.skip_opponent_turn_owner == Some(pidx) {
+            gs.skip_opponent_turn_owner = None;
+            gs.active_player = pidx;
+        } else {
+            gs.active_player = 1 - pidx;
+        }
+    }
+    continue_loop(gs, a0, a1, false);
+    finalize(gs);
+    gs.winner.unwrap()
+}
+
 fn continue_loop(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy, _fresh: bool) {
     while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
         gs.turn_number += 1;

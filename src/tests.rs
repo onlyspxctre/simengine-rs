@@ -1251,4 +1251,22 @@ mod rules {
         assert_eq!(gs2.players[0].vitality, 2);
         assert_eq!(gs2.players[0].sources_tapped, 2);
     }
+
+    #[test]
+    fn fastflatmc_respects_pass_baseline_and_ends_turn_in_pass_rollout() {
+        use crate::fastflatmc_agent::FastFlatMcPolicy;
+        let mut gs = dummy();
+        gs.players[0].color = Faction::Arcadia;
+        gs.players[0].sources_total = 3;
+        gs.players[0].sources_tapped = 0;
+        gs.players[1].sources_total = 4;
+        place(&mut gs, 1, "Greedy Goblin", 2, 2, 0, false);
+        place(&mut gs, 1, "Crimson Cavalier", 3, 2, 0, false);
+        give(&mut gs, 0, "Beta Defender");
+        give(&mut gs, 0, "Mind Scramble");
+        let actions = legal_actions(&gs, 0);
+        // Heuristic wants to Pass here; FastFlatMcPolicy should also Pass rather than forcing a negative-score play.
+        let ff = FastFlatMcPolicy { rollouts: 6, ..Default::default() };
+        assert_eq!(actions[ff.choose_action(&gs, 0, &actions)], Action::Pass);
+    }
 }

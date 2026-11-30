@@ -14,7 +14,7 @@
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
-use crate::engine::{apply_action_eval, play_out};
+use crate::engine::{apply_action_eval, play_out, play_out_after_pass};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -52,22 +52,27 @@ impl FastFlatMcPolicy {
         rng.shuffle(my_deck);
     }
 
-    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, rng: &mut Rng) -> f32 {
+    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, base_seed: u64) -> f32 {
         let h = HeuristicPolicy;
         let lin = crate::linear_agent::LinearPolicy::default();
+        let mut rng = Rng::new(base_seed);
         let mut wins = 0u32;
         for _ in 0..self.rollouts {
             let mut sim = gs.clone();
-            self.determinize(&mut sim, pidx, rng);
-            if let Some(act) = action {
+            self.determinize(&mut sim, pidx, &mut rng);
+            let winner = if let Some(act) = action {
                 apply_action_eval(&mut sim, pidx, act);
-            }
-            let winner = if sim.winner.is_some() {
-                sim.winner.unwrap()
+                if let Some(w) = sim.winner {
+                    w
+                } else if self.linear_rollout {
+                    play_out(&mut sim, &lin, &lin)
+                } else {
+                    play_out(&mut sim, &h, &h)
+                }
             } else if self.linear_rollout {
-                play_out(&mut sim, &lin, &lin)
+                play_out_after_pass(&mut sim, pidx, &lin, &lin)
             } else {
-                play_out(&mut sim, &h, &h)
+                play_out_after_pass(&mut sim, pidx, &h, &h)
             };
             if winner == pidx {
                 wins += 1;
@@ -80,10 +85,11 @@ impl FastFlatMcPolicy {
         if actions.len() <= 1 {
             return 0;
         }
-        let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
+        let base_seed = self.seed
+            ^ (gs.turn_number as u64).wrapping_mul(0x9E37)
+            ^ ((pidx as u64) << 16)
+            ^ (gs.players[pidx].available_total_mana() as u64).wrapping_mul(0x517C_C1B7);
 
-        // Score-order the non-Pass candidates by the heuristic's action_value,
-        // then take the top_k (Python's candidates[:top_k] on a sorted list).
         let mut scored: Vec<(usize, f32)> = actions
             .iter()
             .enumerate()
@@ -94,26 +100,41 @@ impl FastFlatMcPolicy {
         scored.truncate(self.top_k.max(1));
 
         if scored.is_empty() {
-            return 0; // only Pass
+            return 0;
         }
 
-        // Baseline = heuristic's top candidate; override only by margin.
+        let pass_i = actions.iter().position(|a| matches!(a, Action::Pass));
+        // If heuristic wants to Pass (all non-Pass moves <= 0.01), make Pass the baseline!
+        if scored[0].1 <= 0.01 {
+            if let Some(pi) = pass_i {
+                let mut best_i = pi;
+                let mut best_wr = self.evaluate(gs, pidx, None, base_seed);
+                for &(i, _) in &scored {
+                    let wr = self.evaluate(gs, pidx, Some(actions[i]), base_seed);
+                    if wr > best_wr + self.margin {
+                        best_wr = wr;
+                        best_i = i;
+                    }
+                }
+                return best_i;
+            }
+        }
+
         let top_i = scored[0].0;
         let mut best_i = top_i;
-        let mut best_wr = self.evaluate(gs, pidx, Some(actions[top_i]), &mut rng);
+        let mut best_wr = self.evaluate(gs, pidx, Some(actions[top_i]), base_seed);
 
         for &(i, _) in scored.iter().skip(1) {
-            let wr = self.evaluate(gs, pidx, Some(actions[i]), &mut rng);
+            let wr = self.evaluate(gs, pidx, Some(actions[i]), base_seed);
             if wr > best_wr + self.margin {
                 best_wr = wr;
                 best_i = i;
             }
         }
-        // Finish (Pass) option.
-        if let Some(pass_i) = actions.iter().position(|a| matches!(a, Action::Pass)) {
-            let wr = self.evaluate(gs, pidx, None, &mut rng);
+        if let Some(pi) = pass_i {
+            let wr = self.evaluate(gs, pidx, None, base_seed);
             if wr > best_wr + self.margin {
-                best_i = pass_i;
+                best_i = pi;
             }
         }
         best_i

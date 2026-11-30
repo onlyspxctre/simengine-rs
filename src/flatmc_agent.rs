@@ -13,7 +13,7 @@
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{heuristic_block_plan, HeuristicPolicy};
-use crate::engine::{apply_action_eval, play_out};
+use crate::engine::{apply_action_eval, play_out, play_out_after_pass};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -49,22 +49,19 @@ impl FlatMcPolicy {
     }
 
     /// Average win rate (0..1) for `pidx` of taking `action` (None = finish/pass).
-    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, rng: &mut Rng) -> f32 {
+    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, base_seed: u64) -> f32 {
         let h = HeuristicPolicy;
+        let mut rng = Rng::new(base_seed);
         let mut wins = 0u32;
         for _ in 0..self.rollouts {
             let mut sim = gs.clone();
-            self.determinize(&mut sim, pidx, rng);
-            if let Some(act) = action {
+            self.determinize(&mut sim, pidx, &mut rng);
+            let winner = if let Some(act) = action {
                 apply_action_eval(&mut sim, pidx, act);
-            }
-            // If action is None (finish): skip the rest of our action phase by
-            // jumping straight to playing the game out; play_out resumes the
-            // active player's action phase, so for a true "finish" we instead
-            // let the opponent proceed. Simplest faithful approximation: playing
-            // out from here lets the heuristic finish our turn, which is the
-            // "heuristic takes over" baseline, matching Python's finish option.
-            let winner = if sim.winner.is_some() { sim.winner.unwrap() } else { play_out(&mut sim, &h, &h) };
+                if let Some(w) = sim.winner { w } else { play_out(&mut sim, &h, &h) }
+            } else {
+                play_out_after_pass(&mut sim, pidx, &h, &h)
+            };
             if winner == pidx {
                 wins += 1;
             }
@@ -76,40 +73,36 @@ impl FlatMcPolicy {
         if actions.len() <= 1 {
             return 0;
         }
-        let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
-        // Rank candidates cheaply by the heuristic, evaluate only the top_k (plus
-        // the Pass/finish option). This bounds cost on wide-candidate turns while
-        // keeping the strong candidates, mirroring Python FlatMC's top_k.
+        let base_seed = self.seed
+            ^ (gs.turn_number as u64).wrapping_mul(0x9E37)
+            ^ ((pidx as u64) << 16)
+            ^ (gs.players[pidx].available_total_mana() as u64).wrapping_mul(0x517C_C1B7);
         let top = crate::agents::heuristic_choice(gs, pidx, actions);
-        let top_wr = self.evaluate(gs, pidx, Some(actions[top]), &mut rng);
+        let top_act = if matches!(actions[top], Action::Pass) { None } else { Some(actions[top]) };
+        let top_wr = self.evaluate(gs, pidx, top_act, base_seed);
         let mut best_i = top;
         let mut best_wr = top_wr;
         let margin = 0.08f32;
 
-        // Candidate pool: heuristic-scored order, capped at top_k, always include Pass.
-        let mut pool: Vec<usize> = (0..actions.len()).collect();
-        pool.sort_by(|&a, &b| {
-            // crude proxy ranking: prefer the heuristic's pick, then arbitrary.
-            (b == top).cmp(&(a == top))
-        });
-        pool.truncate(self.top_k.max(1));
-        for &i in &pool {
-            if i == top {
-                continue;
-            }
-            let wr = match actions[i] {
-                Action::Pass => self.evaluate(gs, pidx, None, &mut rng),
-                a => self.evaluate(gs, pidx, Some(a), &mut rng),
-            };
+        let mut scored: Vec<(usize, f32)> = actions
+            .iter()
+            .enumerate()
+            .filter(|(i, a)| *i != top && !matches!(a, Action::Pass))
+            .map(|(i, a)| (i, crate::agents::action_value(gs, pidx, a)))
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(self.top_k.max(1));
+
+        for (i, _) in scored {
+            let wr = self.evaluate(gs, pidx, Some(actions[i]), base_seed);
             if wr > best_wr + margin {
                 best_wr = wr;
                 best_i = i;
             }
         }
-        // Always consider finishing (Pass) if not already in pool.
-        if !pool.iter().any(|&i| matches!(actions[i], Action::Pass)) {
+        if !matches!(actions[top], Action::Pass) {
             if let Some(pass_i) = actions.iter().position(|a| matches!(a, Action::Pass)) {
-                let wr = self.evaluate(gs, pidx, None, &mut rng);
+                let wr = self.evaluate(gs, pidx, None, base_seed);
                 if wr > best_wr + margin {
                     best_i = pass_i;
                 }

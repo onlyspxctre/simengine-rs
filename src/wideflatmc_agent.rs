@@ -16,7 +16,7 @@
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{heuristic_block_plan, HeuristicPolicy};
-use crate::engine::{apply_action_eval, play_out};
+use crate::engine::{apply_action_eval, play_out, play_out_after_pass};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -58,22 +58,29 @@ impl WideFlatMcPolicy {
         rng.shuffle(my_deck);
     }
 
-    fn evaluate(&self, gs: &GameState, pidx: usize, action: Action, rollouts: u32, rng: &mut Rng) -> f32 {
+    fn evaluate(&self, gs: &GameState, pidx: usize, action: Action, rollouts: u32, base_seed: u64) -> f32 {
         let h = HeuristicPolicy;
         let lin = crate::linear_agent::LinearPolicy::default();
+        let mut rng = Rng::new(base_seed);
         let mut wins = 0u32;
         for _ in 0..rollouts {
             let mut sim = gs.clone();
-            self.determinize(&mut sim, pidx, rng);
-            if !matches!(action, Action::Pass) {
-                apply_action_eval(&mut sim, pidx, action);
-            }
-            let winner = if sim.winner.is_some() {
-                sim.winner.unwrap()
-            } else if self.linear_rollout {
-                play_out(&mut sim, &lin, &lin)
+            self.determinize(&mut sim, pidx, &mut rng);
+            let winner = if matches!(action, Action::Pass) {
+                if self.linear_rollout {
+                    play_out_after_pass(&mut sim, pidx, &lin, &lin)
+                } else {
+                    play_out_after_pass(&mut sim, pidx, &h, &h)
+                }
             } else {
-                play_out(&mut sim, &h, &h)
+                apply_action_eval(&mut sim, pidx, action);
+                if let Some(w) = sim.winner {
+                    w
+                } else if self.linear_rollout {
+                    play_out(&mut sim, &lin, &lin)
+                } else {
+                    play_out(&mut sim, &h, &h)
+                }
             };
             if winner == pidx {
                 wins += 1;
@@ -86,22 +93,22 @@ impl WideFlatMcPolicy {
         if actions.len() <= 1 {
             return 0;
         }
-        let mut rng = Rng::new(self.seed ^ (gs.turn_number as u64).wrapping_mul(0x9E37) ^ (pidx as u64));
-        // Compare against the heuristic's best vetted move at the deepest rung.
+        let base_seed = self.seed
+            ^ (gs.turn_number as u64).wrapping_mul(0x9E37)
+            ^ ((pidx as u64) << 16)
+            ^ (gs.players[pidx].available_total_mana() as u64).wrapping_mul(0x517C_C1B7);
         let top = crate::agents::heuristic_choice(gs, pidx, actions);
 
-        // Candidate pool = ALL legal actions; screen via successive halving.
         let mut pool: Vec<usize> = (0..actions.len()).collect();
         let mut scores: Vec<(usize, f32)> = Vec::new();
         for (ri, &(rollouts, keep)) in self.rungs.iter().enumerate() {
+            let rung_seed = base_seed ^ ((ri as u64).wrapping_mul(0xA5A5_5A5A));
             scores = pool
                 .iter()
-                .map(|&i| (i, self.evaluate(gs, pidx, actions[i], rollouts, &mut rng)))
+                .map(|&i| (i, self.evaluate(gs, pidx, actions[i], rollouts, rung_seed)))
                 .collect();
             scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             if ri + 1 < self.rungs.len() {
-                // Always keep the heuristic's top pick in the running so we have a
-                // fair baseline to compare against at the final rung.
                 let k = keep.min(scores.len()).max(1);
                 let mut next: Vec<usize> = scores.iter().take(k).map(|&(i, _)| i).collect();
                 if !next.contains(&top) {
@@ -110,11 +117,13 @@ impl WideFlatMcPolicy {
                 pool = next;
             }
         }
-        // Deep-rung win rate of the heuristic's pick (baseline).
         let margin = 0.06f32;
         let top_wr = scores.iter().find(|&&(i, _)| i == top).map(|&(_, s)| s)
-            .unwrap_or_else(|| self.evaluate(gs, pidx, actions[top], self.rungs.last().unwrap().0, &mut rng));
-        // Best candidate only wins if it beats the baseline by the margin.
+            .unwrap_or_else(|| {
+                let last_ri = self.rungs.len() - 1;
+                let rung_seed = base_seed ^ ((last_ri as u64).wrapping_mul(0xA5A5_5A5A));
+                self.evaluate(gs, pidx, actions[top], self.rungs[last_ri].0, rung_seed)
+            });
         if let Some(&(bi, bwr)) = scores.first() {
             if bi != top && bwr > top_wr + margin {
                 return bi;
