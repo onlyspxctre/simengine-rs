@@ -279,6 +279,184 @@ pub fn heuristic_cast_dispell(gs: &GameState, pidx: usize, name: &str) -> bool {
     false
 }
 
+/// Predict(X) decision (mirrors Python `choose_predict`).
+pub fn heuristic_predict(
+    gs: &GameState,
+    pidx: usize,
+    top: &[CardInst],
+    is_prophecy: bool,
+) -> (Vec<usize>, Vec<usize>) {
+    let p = &gs.players[pidx];
+    if is_prophecy {
+        let mut ranked: Vec<(usize, f32)> = top
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (i, card_keep_value(gs, pidx, c)))
+            .collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let opp_threat: i32 = gs.players[1 - pidx]
+            .board
+            .iter()
+            .filter(|pt| !pt.is_asleep())
+            .map(|pt| pt.current_attack(gs))
+            .sum();
+        if top.len() == 3
+            && matches!(
+                top[ranked[0].0].name(),
+                "Galactic Collapse" | "Meteor Shower"
+            )
+            && p.sources_total >= 7
+            && opp_threat < 8
+        {
+            return (vec![ranked[0].0], vec![ranked[1].0, ranked[2].0]);
+        }
+        return (Vec::new(), (0..top.len()).collect());
+    }
+    let mut keep: Vec<(usize, f32)> = Vec::new();
+    let mut bot: Vec<usize> = Vec::new();
+    for (i, c) in top.iter().enumerate() {
+        let val = card_keep_value(gs, pidx, c);
+        if gs.printed_total_cost(c.id) > p.sources_total + 3 && p.vitality < 18 {
+            bot.push(i);
+        } else if val >= 4.5 {
+            keep.push((i, val));
+        } else {
+            bot.push(i);
+        }
+    }
+    keep.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    (keep.into_iter().map(|(i, _)| i).collect(), bot)
+}
+
+/// Opponent Predict(X) decision (mirrors Python `choose_predict_opponent`).
+pub fn heuristic_predict_opponent(
+    gs: &GameState,
+    _pidx: usize,
+    opp_idx: usize,
+    top: &[CardInst],
+) -> (Vec<usize>, Vec<usize>) {
+    let mut keep: Vec<(usize, f32)> = Vec::new();
+    let mut bot: Vec<usize> = Vec::new();
+    for (i, c) in top.iter().enumerate() {
+        let val = card_keep_value(gs, opp_idx, c);
+        if val >= 5.0 {
+            bot.push(i);
+        } else {
+            keep.push((i, val));
+        }
+    }
+    keep.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    (keep.into_iter().map(|(i, _)| i).collect(), bot)
+}
+
+/// Dustbound Scavenger Bloom mode (mirrors Python `choose_scavenger_mode`).
+pub fn heuristic_scavenger_mode(gs: &GameState, pidx: usize) -> bool {
+    let p = &gs.players[pidx];
+    let ctrl_ankh = is_control_ankhena(p);
+    if p.main_deck.len() <= 2 {
+        return !ctrl_ankh && p.graveyard.iter().any(|c| c.def().is_slumber_card);
+    }
+    if ctrl_ankh || p.graveyard.len() < 10 {
+        return false;
+    }
+    let has_drag_in_hand = p.hand.iter().any(|c| c.name() == "Slumbering Dragon");
+    !has_drag_in_hand && p.graveyard.iter().any(|c| c.name() == "Slumbering Dragon")
+}
+
+/// Sentinel of Ritual Bloom counter target (mirrors Python `choose_sentinel_target`).
+pub fn heuristic_sentinel_target(
+    gs: &GameState,
+    pidx: usize,
+    allow_sleeping: bool,
+) -> Option<(usize, u32, i32)> {
+    let opp = 1 - pidx;
+    if allow_sleeping {
+        if let Some(pt) = gs.players[pidx]
+            .board
+            .iter()
+            .filter(|pt| pt.slumber_counters > 0)
+            .max_by_key(|pt| pt.base_attack)
+        {
+            return Some((pidx, pt.uid, -1));
+        }
+        if let Some(pt) = gs.players[opp]
+            .board
+            .iter()
+            .filter(|pt| pt.slumber_counters > 0)
+            .max_by_key(|pt| pt.base_attack)
+        {
+            return Some((opp, pt.uid, 1));
+        }
+    }
+    if let Some(pt) = gs.players[opp]
+        .board
+        .iter()
+        .find(|pt| !pt.is_asleep() && pt.plus_counters > 0)
+    {
+        return Some((opp, pt.uid, -1));
+    }
+    if let Some(pt) = gs.players[pidx]
+        .board
+        .iter()
+        .find(|pt| !pt.is_asleep() && pt.plus_counters > 0)
+    {
+        return Some((pidx, pt.uid, 1));
+    }
+    None
+}
+
+/// Chained Dragon Enrage target (mirrors Python `choose_chained_dragon_target`).
+pub fn heuristic_chained_dragon_target(
+    gs: &GameState,
+    pidx: usize,
+    dmg: i32,
+) -> (bool, usize, u32) {
+    let opp = 1 - pidx;
+    let p_opp = &gs.players[opp];
+    let h = gs.hardened_amount();
+    let eff = (dmg - h).max(0);
+    if eff >= p_opp.vitality {
+        return (true, opp, 0);
+    }
+    if let Some(pt) = p_opp
+        .board
+        .iter()
+        .filter(|pt| !pt.is_asleep() && pt.vitality <= eff && patron_threat(gs, pt) >= 7.0)
+        .max_by(|a, b| {
+            patron_threat(gs, a)
+                .partial_cmp(&patron_threat(gs, b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        return (false, opp, pt.uid);
+    }
+    (true, opp, 0)
+}
+
+/// Lightning Arena draw-phase choice (mirrors Python `choose_lightning_option`).
+pub fn heuristic_lightning_option(gs: &GameState, pidx: usize) -> u8 {
+    let p = &gs.players[pidx];
+    let h = gs.hardened_amount();
+    let dmg2 = (2 - h).max(0);
+    if dmg2 == 0 {
+        return 0;
+    }
+    let dmg12 = (12 - h).max(0);
+    if p.vitality <= dmg2 && p.sources_total >= 2 && gs.can_pay(pidx, 0, 2) {
+        return 1;
+    }
+    if p.color != Faction::Arcadia
+        && p.vitality >= dmg12 + 12
+        && gs.players[1 - pidx].vitality <= 14
+    {
+        return 2;
+    }
+    if p.vitality <= 10 && p.sources_total >= 6 && gs.can_pay(pidx, 0, 2) {
+        return 1;
+    }
+    0
+}
+
 // ---------------- Shared exact DFS blocking ----------------
 
 fn score_single_block(
@@ -1131,10 +1309,10 @@ fn should_use_prismatic_crystal(gs: &GameState, pidx: usize, hold_mana: i32) -> 
     false
 }
 
-fn score_play_card(
+fn score_card_play(
     gs: &GameState,
     pidx: usize,
-    hand_idx: usize,
+    c: &CardInst,
     target_uid: u32,
     target_pidx: i32,
     target_kind: u8,
@@ -1145,7 +1323,6 @@ fn score_play_card(
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
     let p_opp = &gs.players[opp];
-    let c = &p.hand[hand_idx];
     let d = c.def();
     let name = d.name;
     let h = gs.hardened_amount();
@@ -1591,7 +1768,29 @@ fn score_play_card(
                 -10.0
             }
         }
-        "Retrospection" => 5.0,
+        "Retrospection" => {
+            if target_kind != 7 {
+                return -10.0;
+            }
+            let Some(sp) = p
+                .graveyard
+                .iter()
+                .find(|gc| gc.uid == target_uid && gc.def().kind == Kind::Spell)
+            else {
+                return -10.0;
+            };
+            let (sc_col, sc_gray) = gs.card_cost(pidx, sp.id);
+            let need_more = sc_col + sc_gray;
+            if p.available_total_mana() - 2 < need_more {
+                return -10.0;
+            }
+            match sp.name() {
+                "Banish" if best_banish_target(gs, pidx, 7.0).is_none() => return -10.0,
+                "Meteor Shower" | "Galactic Collapse" if p_opp.board.len() < 2 => return -10.0,
+                _ => {}
+            }
+            8.0 + card_keep_value(gs, pidx, sp) * 0.3
+        }
         "Ancient Prophecy" => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
@@ -1887,10 +2086,10 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             mode,
             alt_mode,
             exile,
-        } => score_play_card(
+        } => score_card_play(
             gs,
             pidx,
-            hand_idx,
+            &gs.players[pidx].hand[hand_idx],
             target_uid,
             target_pidx,
             target_kind,
@@ -1898,6 +2097,71 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             alt_mode,
             exile,
         ),
+        Action::PlayExile {
+            exile_idx,
+            target_uid,
+            target_pidx,
+            target_kind,
+            mode,
+            alt_mode,
+            exile,
+        } => {
+            let c = &gs.players[pidx].playable_exile[exile_idx].0;
+            let base = score_card_play(
+                gs,
+                pidx,
+                c,
+                target_uid,
+                target_pidx,
+                target_kind,
+                mode,
+                alt_mode,
+                exile,
+            );
+            if base > -5.0 {
+                25.0 + card_keep_value(gs, pidx, c) + base * 0.05
+            } else {
+                base
+            }
+        }
+        Action::PlayGraveyard { .. } => {
+            let hold = hold_mana_budget(gs, pidx);
+            let cost = if gs.flags.junk_golem_gy_cost > 0 { 4 } else { 0 };
+            if hold > 0 && gs.players[pidx].available_total_mana() - cost < hold {
+                -10.0
+            } else if gs.flags.junk_golem_gy_cost > 0 {
+                3.2
+            } else {
+                8.8
+            }
+        }
+        Action::PlayShackling { targets, .. } => {
+            let p = &gs.players[pidx];
+            let opp = 1 - pidx;
+            let hold = hold_mana_budget(gs, pidx);
+            if hold > 0 && p.available_total_mana() - 2 < hold {
+                return -10.0;
+            }
+            if !p.hand.iter().any(|hc| hc.name() == "Flame Spear") {
+                return -10.0;
+            }
+            let opp_count = targets
+                .iter()
+                .filter(|&&u| gs.find_patron(u).is_some_and(|(tp, _)| tp == opp))
+                .count();
+            if opp_count < 2 {
+                return -10.0;
+            }
+            let own_cd = targets.iter().any(|&u| {
+                gs.find_patron(u)
+                    .is_some_and(|(tp, i)| tp == pidx && gs.players[tp].board[i].name() == "Chained Dragon")
+            });
+            if own_cd {
+                11.5
+            } else {
+                9.0
+            }
+        }
     }
 }
 
@@ -2000,6 +2264,47 @@ impl Policy for HeuristicPolicy {
 
     fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
         heuristic_respond_to_stack(gs, pidx)
+    }
+
+    fn predict(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        top: &[CardInst],
+        is_prophecy: bool,
+    ) -> (Vec<usize>, Vec<usize>) {
+        heuristic_predict(gs, pidx, top, is_prophecy)
+    }
+
+    fn predict_opponent(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        opp_idx: usize,
+        top: &[CardInst],
+    ) -> (Vec<usize>, Vec<usize>) {
+        heuristic_predict_opponent(gs, pidx, opp_idx, top)
+    }
+
+    fn scavenger_mode(&self, gs: &GameState, pidx: usize) -> bool {
+        heuristic_scavenger_mode(gs, pidx)
+    }
+
+    fn sentinel_target(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        allow_sleeping: bool,
+    ) -> Option<(usize, u32, i32)> {
+        heuristic_sentinel_target(gs, pidx, allow_sleeping)
+    }
+
+    fn chained_dragon_target(&self, gs: &GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) {
+        heuristic_chained_dragon_target(gs, pidx, dmg)
+    }
+
+    fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
+        heuristic_lightning_option(gs, pidx)
     }
 }
 

@@ -197,6 +197,24 @@ impl Policy for MctsPolicy {
     fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
         crate::agents::heuristic_respond_to_stack(gs, pidx)
     }
+    fn predict(&self, gs: &GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) {
+        crate::agents::heuristic_predict(gs, pidx, top, is_prophecy)
+    }
+    fn predict_opponent(&self, gs: &GameState, pidx: usize, opp_idx: usize, top: &[crate::state::CardInst]) -> (Vec<usize>, Vec<usize>) {
+        crate::agents::heuristic_predict_opponent(gs, pidx, opp_idx, top)
+    }
+    fn scavenger_mode(&self, gs: &GameState, pidx: usize) -> bool {
+        crate::agents::heuristic_scavenger_mode(gs, pidx)
+    }
+    fn sentinel_target(&self, gs: &GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> {
+        crate::agents::heuristic_sentinel_target(gs, pidx, allow_sleeping)
+    }
+    fn chained_dragon_target(&self, gs: &GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) {
+        crate::agents::heuristic_chained_dragon_target(gs, pidx, dmg)
+    }
+    fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
+        crate::agents::heuristic_lightning_option(gs, pidx)
+    }
 }
 
 #[allow(dead_code)]

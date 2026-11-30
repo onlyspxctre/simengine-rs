@@ -31,6 +31,25 @@ pub enum Action {
         alt_mode: u8,
         exile: Option<ExileCost>,
     },
+    /// Play a card from `playable_exile` (e.g. Drakespotter Dragon or Retrospection spell).
+    PlayExile {
+        exile_idx: usize,
+        target_uid: u32,
+        target_pidx: i32,
+        target_kind: u8,
+        mode: u8,
+        alt_mode: u8,
+        exile: Option<ExileCost>,
+    },
+    /// Play a card from graveyard (Junk Golem).
+    PlayGraveyard {
+        gy_idx: usize,
+    },
+    /// Cast Shackling Chains on three distinct target patrons.
+    PlayShackling {
+        hand_idx: usize,
+        targets: [u32; 3],
+    },
     /// Enter an attack step with a set of attackers (encoded separately).
     Attack {
         attacker_set: u32, // index into a side table of attacker lists
@@ -145,6 +164,101 @@ pub trait Policy {
     /// repeatedly until both players pass. The action is validated by the engine.
     fn respond_to_stack(&self, _gs: &crate::state::GameState, _pidx: usize) -> Option<Action> {
         None
+    }
+
+    /// Predict(X): return (keep_top_indices, put_bottom_indices) partitioning 0..top.len().
+    fn predict(
+        &self,
+        _gs: &crate::state::GameState,
+        _pidx: usize,
+        top: &[crate::state::CardInst],
+        is_prophecy: bool,
+    ) -> (Vec<usize>, Vec<usize>) {
+        if is_prophecy {
+            (Vec::new(), (0..top.len()).collect())
+        } else {
+            ((0..top.len()).collect(), Vec::new())
+        }
+    }
+
+    /// Predict(X) on opponent's deck: return (keep_top_indices, put_bottom_indices).
+    fn predict_opponent(
+        &self,
+        _gs: &crate::state::GameState,
+        _pidx: usize,
+        _opp_idx: usize,
+        top: &[crate::state::CardInst],
+    ) -> (Vec<usize>, Vec<usize>) {
+        ((0..top.len()).collect(), Vec::new())
+    }
+
+    /// Dustbound Scavenger Bloom mode: true = reclaim Slumber card, false = mill 2.
+    fn scavenger_mode(&self, gs: &crate::state::GameState, pidx: usize) -> bool {
+        let p = &gs.players[pidx];
+        p.main_deck.len() <= 2 && p.graveyard.iter().any(|c| c.def().is_slumber_card)
+    }
+
+    /// Sentinel of Ritual Bloom counter target: (target_pidx, patron_uid, delta).
+    fn sentinel_target(
+        &self,
+        gs: &crate::state::GameState,
+        pidx: usize,
+        allow_sleeping: bool,
+    ) -> Option<(usize, u32, i32)> {
+        let opp = 1 - pidx;
+        if allow_sleeping {
+            if let Some(pt) = gs.players[pidx]
+                .board
+                .iter()
+                .filter(|pt| pt.slumber_counters > 0)
+                .max_by_key(|pt| pt.base_attack)
+            {
+                return Some((pidx, pt.uid, -1));
+            }
+            if let Some(pt) = gs.players[opp]
+                .board
+                .iter()
+                .filter(|pt| pt.slumber_counters > 0)
+                .max_by_key(|pt| pt.base_attack)
+            {
+                return Some((opp, pt.uid, 1));
+            }
+        }
+        if let Some(pt) = gs.players[opp]
+            .board
+            .iter()
+            .find(|pt| !pt.is_asleep() && pt.plus_counters > 0)
+        {
+            return Some((opp, pt.uid, -1));
+        }
+        if let Some(pt) = gs.players[pidx]
+            .board
+            .iter()
+            .filter(|pt| !pt.is_asleep() && pt.plus_counters > 0)
+            .max_by_key(|pt| pt.base_attack)
+        {
+            return Some((pidx, pt.uid, 1));
+        }
+        None
+    }
+
+    /// Chained Dragon Enrage target: (is_hero, target_pidx, patron_uid).
+    fn chained_dragon_target(
+        &self,
+        _gs: &crate::state::GameState,
+        pidx: usize,
+        _dmg: i32,
+    ) -> (bool, usize, u32) {
+        (true, 1 - pidx, 0)
+    }
+
+    /// Lightning Arena draw-phase choice: 0 = take 2, 1 = pay 2 gray, 2 = take 12 to destroy.
+    fn lightning_option(&self, gs: &crate::state::GameState, pidx: usize) -> u8 {
+        if gs.players[pidx].vitality <= 10 && gs.can_pay(pidx, 0, 2) {
+            1
+        } else {
+            0
+        }
     }
 }
 

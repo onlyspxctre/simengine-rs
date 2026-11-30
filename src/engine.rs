@@ -139,6 +139,20 @@ impl GameState {
         let tot = p.available_total_mana();
         col >= colored && tot >= colored + gray
     }
+    pub(crate) fn can_pay_extra(&self, pidx: usize, colored: i32, gray: i32, extra_tap: i32) -> bool {
+        if extra_tap <= 0 {
+            return self.can_pay(pidx, colored, gray);
+        }
+        let p = &self.players[pidx];
+        let avail_src = p.untapped_sources();
+        if avail_src < extra_tap {
+            return false;
+        }
+        let rem_src = avail_src - extra_tap;
+        let col = rem_src + p.floating_colored;
+        let tot = rem_src + p.floating_colored + p.floating_neutral;
+        col >= colored && tot >= colored + gray
+    }
     pub fn pay_cost(&mut self, pidx: usize, colored: i32, gray: i32) {
         // Spend floating first, then tap sources. Mirror Python's effect: we only
         // track totals, so decrement floating then sources_tapped.
@@ -158,6 +172,12 @@ impl GameState {
         p.floating_colored -= use_fc2;
         need_gray -= use_fc2;
         p.sources_tapped += need_gray;
+    }
+    pub(crate) fn pay_cost_extra(&mut self, pidx: usize, colored: i32, gray: i32, extra_tap: i32) {
+        if extra_tap > 0 {
+            self.players[pidx].sources_tapped += extra_tap;
+        }
+        self.pay_cost(pidx, colored, gray);
     }
 
     // --- Damage & death ---
@@ -195,6 +215,18 @@ impl GameState {
     }
 
     pub fn apply_patron_damage(&mut self, pidx: usize, board_i: usize, raw: i32, dtype_fire_or_lightning: bool) {
+        self.apply_patron_damage_with(pidx, board_i, raw, dtype_fire_or_lightning, &NullPolicy, &NullPolicy);
+    }
+
+    pub(crate) fn apply_patron_damage_with(
+        &mut self,
+        pidx: usize,
+        board_i: usize,
+        raw: i32,
+        dtype_fire_or_lightning: bool,
+        a0: &dyn Policy,
+        a1: &dyn Policy,
+    ) {
         if self.winner.is_some() {
             return;
         }
@@ -215,7 +247,7 @@ impl GameState {
             (pt.uid, pt.id, pt.has_keyword(Keywords::ENRAGE), pt.shackle_counters > 0)
         };
         if enrage && (actual > 0 || h > 0) {
-            card_hooks(id).on_enrage(self, pidx, uid, actual);
+            card_hooks(id).on_enrage(self, pidx, uid, actual, a0, a1);
         }
         if dtype_fire_or_lightning && actual > 0 && shackled {
             // Copy this damage once to each OTHER shackled patron (no further copy).
@@ -229,11 +261,10 @@ impl GameState {
                         .collect::<Vec<_>>()
                 })
                 .collect();
-            for (op, tuid) in targets {
+            for (_op, tuid) in targets {
                 if let Some((p, i)) = self.find_patron(tuid) {
-                    let _ = op;
                     // copied damage cannot copy again (pass false) and ignores hero.
-                    self.apply_patron_damage(p, i, actual + h, false);
+                    self.apply_patron_damage_with(p, i, actual + h, false, a0, a1);
                 }
             }
         }
@@ -284,6 +315,10 @@ impl GameState {
 
     // --- Summoning a patron with its bloom hook ---
     pub fn summon_patron(&mut self, pidx: usize, id: CardId) -> u32 {
+        self.summon_patron_with(pidx, id, &NullPolicy)
+    }
+
+    pub(crate) fn summon_patron_with(&mut self, pidx: usize, id: CardId, policy: &dyn Policy) -> u32 {
         let d = card_def(id);
         let uid = self.new_uid();
         let ov = self.overrides.get(&id).copied().unwrap_or_default();
@@ -307,7 +342,7 @@ impl GameState {
             kw_add: ov.kw_add,
             kw_remove: ov.kw_remove,
         });
-        card_hooks(id).on_bloom(self, pidx, uid);
+        card_hooks(id).on_bloom(self, pidx, uid, policy);
         uid
     }
 
@@ -326,10 +361,92 @@ impl GameState {
     }
 }
 
+pub(crate) fn resolve_predict(
+    gs: &mut GameState,
+    pidx: usize,
+    count: usize,
+    is_prophecy: bool,
+    policy: &dyn Policy,
+) -> i32 {
+    let n = count.min(gs.players[pidx].main_deck.len());
+    if n == 0 {
+        return 0;
+    }
+    let top: Vec<CardInst> = gs.players[pidx].main_deck.drain(..n).collect();
+    let (keep_idx, bot_idx) = policy.predict(gs, pidx, &top, is_prophecy);
+    let mut seen = vec![false; n];
+    let mut keep = Vec::with_capacity(n);
+    let mut bot = Vec::with_capacity(n);
+    for i in keep_idx {
+        if i < n && !seen[i] {
+            seen[i] = true;
+            keep.push(top[i].clone());
+        }
+    }
+    for i in bot_idx {
+        if i < n && !seen[i] {
+            seen[i] = true;
+            bot.push(top[i].clone());
+        }
+    }
+    for (i, c) in top.into_iter().enumerate() {
+        if !seen[i] {
+            keep.push(c);
+        }
+    }
+    let n_bot = bot.len() as i32;
+    let mut rest = keep;
+    rest.append(&mut gs.players[pidx].main_deck);
+    rest.append(&mut bot);
+    gs.players[pidx].main_deck = rest;
+    n_bot
+}
+
+pub(crate) fn resolve_predict_opponent(
+    gs: &mut GameState,
+    caster_idx: usize,
+    opp_idx: usize,
+    count: usize,
+    policy: &dyn Policy,
+) -> i32 {
+    let n = count.min(gs.players[opp_idx].main_deck.len());
+    if n == 0 {
+        return 0;
+    }
+    let top: Vec<CardInst> = gs.players[opp_idx].main_deck.drain(..n).collect();
+    let (keep_idx, bot_idx) = policy.predict_opponent(gs, caster_idx, opp_idx, &top);
+    let mut seen = vec![false; n];
+    let mut keep = Vec::with_capacity(n);
+    let mut bot = Vec::with_capacity(n);
+    for i in keep_idx {
+        if i < n && !seen[i] {
+            seen[i] = true;
+            keep.push(top[i].clone());
+        }
+    }
+    for i in bot_idx {
+        if i < n && !seen[i] {
+            seen[i] = true;
+            bot.push(top[i].clone());
+        }
+    }
+    for (i, c) in top.into_iter().enumerate() {
+        if !seen[i] {
+            keep.push(c);
+        }
+    }
+    let n_bot = bot.len() as i32;
+    let mut rest = keep;
+    rest.append(&mut gs.players[opp_idx].main_deck);
+    rest.append(&mut bot);
+    gs.players[opp_idx].main_deck = rest;
+    n_bot
+}
+
 // --- Turn loop (engine-driven; policy only picks actions) ---
 
 /// Play a full game between two policies; return the winning seat (0/1).
-pub fn play_game<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> usize {
+pub fn play_game(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
     setup_mulligan(gs, a0, a1);
     gs.active_player = 0;
     continue_loop(gs, a0, a1, true);
@@ -340,10 +457,10 @@ pub fn play_game<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0:
 /// Play a game, snapshotting player-0's feature vector after the action phase of
 /// each turn in `sample_turns`. Returns (snapshots, p0_won). Used for refitting
 /// linear weights on Rust self-play.
-pub fn play_game_collecting<A: Policy + ?Sized, B: Policy + ?Sized>(
+pub fn play_game_collecting(
     gs: &mut GameState,
-    a0: &A,
-    a1: &B,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
     sample_turns: &[i32],
 ) -> (Vec<[f32; 21]>, bool) {
     setup_mulligan(gs, a0, a1);
@@ -352,7 +469,7 @@ pub fn play_game_collecting<A: Policy + ?Sized, B: Policy + ?Sized>(
     while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
         gs.turn_number += 1;
         let pidx = gs.active_player;
-        draw_phase(gs, pidx);
+        draw_phase(gs, pidx, a0, a1);
         if gs.winner.is_some() {
             break;
         }
@@ -377,7 +494,7 @@ pub fn play_game_collecting<A: Policy + ?Sized, B: Policy + ?Sized>(
 
 /// Finish a game already in progress (used by MCTS rollouts). The active player
 /// finishes their current action phase, then normal turns continue to the end.
-pub fn play_out<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> usize {
+pub fn play_out(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
     if gs.winner.is_none() {
         let pidx = gs.active_player;
         action_phase(gs, pidx, a0, a1);
@@ -396,11 +513,11 @@ pub fn play_out<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: 
     gs.winner.unwrap()
 }
 
-fn continue_loop<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B, _fresh: bool) {
+fn continue_loop(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy, _fresh: bool) {
     while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
         gs.turn_number += 1;
         let pidx = gs.active_player;
-        draw_phase(gs, pidx);
+        draw_phase(gs, pidx, a0, a1);
         if gs.winner.is_some() {
             break;
         }
@@ -442,7 +559,7 @@ pub fn play_out_setup_for_test(gs: &mut GameState) {
     setup_mulligan(gs, &Keep, &Keep);
 }
 
-fn setup_mulligan<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) {
+fn setup_mulligan(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) {
     for (pidx, count) in [(0usize, 5usize), (1usize, 6usize)] {
         for _ in 0..count {
             if let Some(c) = gs.players[pidx].main_deck.first().cloned() {
@@ -488,7 +605,7 @@ fn setup_mulligan<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0
     }
 }
 
-fn draw_phase(gs: &mut GameState, pidx: usize) {
+pub(crate) fn draw_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) {
     {
         let p = &mut gs.players[pidx];
         p.floating_colored = 0;
@@ -525,19 +642,42 @@ fn draw_phase(gs: &mut GameState, pidx: usize) {
         p.source_deck_remaining -= 1;
         p.sources_total += 1;
     }
-    // Lightning Arena: draw-phase damage/pay choice.
+    // Lightning Arena: draw-phase damage/pay/destroy choice.
     if gs.arena.as_ref().map(|a| a.name() == "Lightning").unwrap_or(false) && gs.winner.is_none() {
-        let hp = gs.players[pidx].vitality;
-        let can_pay2 = gs.can_pay(pidx, 0, 2);
-        if hp <= 10 && can_pay2 {
-            gs.pay_cost(pidx, 0, 2); // avoid the 2 damage when low
+        let opt = if pidx == 0 {
+            a0.lightning_option(gs, pidx)
         } else {
-            gs.apply_hero_damage(pidx, 2);
+            a1.lightning_option(gs, pidx)
+        };
+        match opt {
+            1 if gs.can_pay(pidx, 0, 2) => {
+                gs.pay_cost(pidx, 0, 2);
+            }
+            2 => {
+                gs.apply_hero_damage(pidx, 12);
+                if gs.winner.is_none() {
+                    if let Some(old) = gs.arena.take() {
+                        let uid = gs.new_uid();
+                        gs.move_to_graveyard(
+                            old.owner,
+                            CardInst {
+                                uid,
+                                id: old.id,
+                                owner: old.owner,
+                                wither_penalty: 0,
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {
+                gs.apply_hero_damage(pidx, 2);
+            }
         }
     }
 }
 
-fn action_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
+fn action_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) {
     for _ in 0..40 {
         if gs.winner.is_some() {
             return;
@@ -560,7 +700,7 @@ fn action_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx
     }
 }
 
-fn end_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, a0: &A, a1: &B) {
+fn end_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) {
     // Evanescent patrons die.
     loop {
         let i = gs.players[pidx]
@@ -625,21 +765,28 @@ fn end_phase<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: u
 }
 
 /// Add one action per legal choice of card to exile for a cast.
-fn exile_cast_actions(gs: &GameState, pidx: usize, hand_idx: usize, out: &mut Vec<Action>) {
+fn exile_cast_actions(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exile: bool, out: &mut Vec<Action>) {
     let p = &gs.players[pidx];
+    let make = |ex: ExileCost| {
+        if from_exile {
+            Action::PlayExile { exile_idx: idx, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 0, exile: Some(ex) }
+        } else {
+            Action::play_with_cost(idx, Some(ex))
+        }
+    };
     for (i, card) in p.hand.iter().enumerate() {
-        if i != hand_idx {
-            out.push(Action::play_with_cost(hand_idx, Some(ExileCost::Hand(card.uid))));
+        if from_exile || i != idx {
+            out.push(make(ExileCost::Hand(card.uid)));
         }
     }
-    if p.hand[hand_idx].name() != "Alpha Defender" {
+    if card_def(id).name != "Alpha Defender" {
         return;
     }
     let board_uids = p.board.iter().filter(|pt| !pt.def().immune_exile_obliterate).map(|pt| pt.uid)
         .chain(p.weapon.iter().map(|w| w.uid))
         .chain(p.nodes.iter().chain(&p.runes).map(|pm| pm.uid))
         .chain(gs.arena.iter().filter(|a| a.owner == pidx).map(|a| a.uid));
-    out.extend(board_uids.map(|uid| Action::play_with_cost(hand_idx, Some(ExileCost::Board(uid)))));
+    out.extend(board_uids.map(|uid| make(ExileCost::Board(uid))));
 }
 
 /// Pay a board exile cost. A patron's controller can pay with it, but the
@@ -764,6 +911,26 @@ fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> boo
         if t.mode != 1 { return false; }
         if t.kind == 2 { return matches!(t.pidx, 0 | 1); }
     }
+    if name == "Retrospection" {
+        return t.kind == 7
+            && gs.players[caster]
+                .graveyard
+                .iter()
+                .any(|c| c.uid == t.uid && c.def().kind == Kind::Spell);
+    }
+    if name == "Shackling Chains" {
+        if t.kind != 1 {
+            return false;
+        }
+        let targets = [t.uid, t.extra[0], t.extra[1]];
+        if targets[0] == targets[1] || targets[0] == targets[2] || targets[1] == targets[2] {
+            return false;
+        }
+        return targets.iter().all(|&uid| {
+            gs.find_patron(uid)
+                .is_some_and(|(p, i)| gs.players[p].board[i].can_be_targeted_by_spell(false))
+        });
+    }
     if name == "Banish" && t.kind != 1 {
         let Some(p) = usize::try_from(t.pidx).ok().and_then(|i| gs.players.get(i)) else { return false };
         return match t.kind {
@@ -787,44 +954,123 @@ fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> boo
     }
 }
 
-fn card_actions(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
+fn junk_golem_gy_cost(gs: &GameState) -> (i32, i32, i32) {
+    match gs.flags.junk_golem_gy_cost {
+        5 => (0, 4, 1),
+        4 => (0, 4, 0),
+        _ => (0, 0, 0),
+    }
+}
+
+fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exile: bool, out: &mut Vec<Action>) {
+    if legal_cast_speed(gs, pidx, id).is_none() {
+        return;
+    }
     let p = &gs.players[pidx];
-    for (i, c) in p.hand.iter().enumerate() {
-        if legal_cast_speed(gs, pidx, c.id).is_none() { continue; }
-        let name = c.name();
-        let alt = match name { "Displaced Warrior" => 1, "Greedy Goblin" => 2, _ => 0 };
-        if alt != 0 && hand_cast_cost(gs, pidx, c.id, alt).is_some_and(|(col, gray)| gs.can_pay(pidx, col, gray)) {
-            out.push(Action::PlayCard { hand_idx: i, target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: alt, exile: None });
+    let name = card_def(id).name;
+    let make_plain = |target_uid: u32, target_pidx: i32, target_kind: u8, mode: u8, alt_mode: u8| {
+        if from_exile {
+            Action::PlayExile { exile_idx: idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile: None }
+        } else {
+            Action::PlayCard { hand_idx: idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile: None }
         }
-        let (col, gray) = hand_cast_cost(gs, pidx, c.id, 0).unwrap();
-        if !gs.can_pay(pidx, col, gray) { continue; }
-        match name {
-            "Alpha Defender" | "Repress" => exile_cast_actions(gs, pidx, i, out),
-            "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage" => {
-                let mode = u8::from(name == "Time Passage");
-                // Opposing targets first for stable tie-breaking in existing agents.
-                for side in [1 - pidx, pidx] {
-                    let target = &gs.players[side];
-                    for pt in &target.board {
-                        let ti = TargetInfo { uid: pt.uid, pidx: side as i32, kind: 1, mode };
-                        if valid_target(gs, pidx, name, ti) {
-                            out.push(if mode == 1 { Action::play_at(i, pt.uid, side as i32, 1, 1) } else { Action::play_target(i, pt.uid) });
-                        }
-                    }
-                    if name == "Time Passage" && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck {
-                        out.push(Action::play_at(i, 0, side as i32, 2, 1));
-                    } else if name == "Banish" {
-                        for (uid, kind) in target.weapon.iter().map(|w| (w.uid, 3))
-                            .chain(target.nodes.iter().map(|n| (n.uid, 4)))
-                            .chain(gs.arena.iter().filter(|a| a.owner == side).map(|a| (a.uid, 5)))
-                            .chain(target.runes.iter().map(|r| (r.uid, 6))) {
-                            out.push(Action::play_at(i, uid, side as i32, kind, 0));
+    };
+    let alt = match name { "Displaced Warrior" => 1, "Greedy Goblin" => 2, _ => 0 };
+    if alt != 0 && hand_cast_cost(gs, pidx, id, alt).is_some_and(|(col, gray)| gs.can_pay(pidx, col, gray)) {
+        out.push(make_plain(0, -1, 0, 0, alt));
+    }
+    let (col, gray) = hand_cast_cost(gs, pidx, id, 0).unwrap();
+    if !gs.can_pay(pidx, col, gray) {
+        return;
+    }
+    match name {
+        "Alpha Defender" | "Repress" => exile_cast_actions(gs, pidx, idx, id, from_exile, out),
+        "Retrospection" => {
+            let mut seen_ids = Vec::new();
+            for sp in &p.graveyard {
+                if sp.def().kind == Kind::Spell && sp.name() != "Retrospection" && !seen_ids.contains(&sp.id) {
+                    seen_ids.push(sp.id);
+                    out.push(make_plain(sp.uid, pidx as i32, 7, 0, 0));
+                }
+            }
+        }
+        "Shackling Chains" if !from_exile => {
+            // Collect spell-targetable patrons (own Chained Dragon first, then enemy patrons, then other friendly).
+            let mut cands: Vec<u32> = Vec::new();
+            for pt in &p.board {
+                if pt.name() == "Chained Dragon" && pt.can_be_targeted_by_spell(false) {
+                    cands.push(pt.uid);
+                }
+            }
+            for pt in &gs.players[1 - pidx].board {
+                if pt.can_be_targeted_by_spell(false) {
+                    cands.push(pt.uid);
+                }
+            }
+            for pt in &p.board {
+                if pt.can_be_targeted_by_spell(false) && !cands.contains(&pt.uid) {
+                    cands.push(pt.uid);
+                }
+            }
+            if cands.len() >= 3 {
+                cands.truncate(7);
+                for a in 0..cands.len() {
+                    for b in (a + 1)..cands.len() {
+                        for c in (b + 1)..cands.len() {
+                            out.push(Action::PlayShackling {
+                                hand_idx: idx,
+                                targets: [cands[a], cands[b], cands[c]],
+                            });
                         }
                     }
                 }
-                if name == "Time Passage" && valid_target(gs, pidx, name, TargetInfo::default()) { out.push(Action::play(i)); }
             }
-            _ => out.push(Action::play(i)),
+        }
+        "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage" => {
+            let mode = u8::from(name == "Time Passage");
+            for side in [1 - pidx, pidx] {
+                let target = &gs.players[side];
+                for pt in &target.board {
+                    let ti = TargetInfo { uid: pt.uid, pidx: side as i32, kind: 1, mode, extra: [0, 0] };
+                    if valid_target(gs, pidx, name, ti) {
+                        out.push(make_plain(pt.uid, if mode == 1 { side as i32 } else { -1 }, 1, mode, 0));
+                    }
+                }
+                if name == "Time Passage" && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck {
+                    out.push(make_plain(0, side as i32, 2, 1, 0));
+                } else if name == "Banish" {
+                    for (uid, kind) in target.weapon.iter().map(|w| (w.uid, 3))
+                        .chain(target.nodes.iter().map(|n| (n.uid, 4)))
+                        .chain(gs.arena.iter().filter(|a| a.owner == side).map(|a| (a.uid, 5)))
+                        .chain(target.runes.iter().map(|r| (r.uid, 6))) {
+                        out.push(make_plain(uid, side as i32, kind, 0, 0));
+                    }
+                }
+            }
+            if name == "Time Passage" && valid_target(gs, pidx, name, TargetInfo::default()) {
+                out.push(make_plain(0, -1, 0, 0, 0));
+            }
+        }
+        _ => out.push(make_plain(0, -1, 0, 0, 0)),
+    }
+}
+
+fn card_actions(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
+    let p = &gs.players[pidx];
+    for (i, c) in p.hand.iter().enumerate() {
+        push_card_plays(gs, pidx, i, c.id, false, out);
+    }
+    for (i, (c, exp_turn)) in p.playable_exile.iter().enumerate() {
+        if *exp_turn >= gs.turn_number {
+            push_card_plays(gs, pidx, i, c.id, true, out);
+        }
+    }
+    if main_window(gs, pidx) {
+        if let Some(gy_idx) = p.graveyard.iter().position(|c| c.name() == "Junk Golem") {
+            let (col, gray, extra_tap) = junk_golem_gy_cost(gs);
+            if gs.can_pay_extra(pidx, col, gray, extra_tap) {
+                out.push(Action::PlayGraveyard { gy_idx });
+            }
         }
     }
 }
@@ -873,10 +1119,13 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
 }
 
 /// Apply a chosen action, mutating state. Card effects dispatch via hooks.
-pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, pidx: usize, act: Action, a0: &A, a1: &B) {
+pub fn apply_action(gs: &mut GameState, pidx: usize, act: Action, a0: &dyn Policy, a1: &dyn Policy) {
     match act {
         Action::Pass => {}
         Action::PlayCard { .. } => { cast_hand_card(gs, pidx, act, false, a0, a1); }
+        Action::PlayExile { .. } => { cast_exile_card(gs, pidx, act, false, a0, a1); }
+        Action::PlayGraveyard { gy_idx } => { cast_graveyard_card(gs, pidx, gy_idx, a0, a1); }
+        Action::PlayShackling { hand_idx, targets } => { cast_shackling_card(gs, pidx, hand_idx, targets, a0, a1); }
         _ if !main_window(gs, pidx) || gs.winner.is_some() => {}
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
@@ -892,8 +1141,8 @@ pub fn apply_action<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, 
 
 /// Hero solo-attacks an enemy patron via a Vindicator weapon (Sand Spear).
 /// First Strike / Slumber-on-hit (Sand Spear) apply. Spends 1 durability.
-fn hero_attack_patron<A: Policy + ?Sized, B: Policy + ?Sized>(
-    gs: &mut GameState, atk: usize, target_uid: u32, a0: &A, a1: &B,
+fn hero_attack_patron(
+    gs: &mut GameState, atk: usize, target_uid: u32, a0: &dyn Policy, a1: &dyn Policy,
 ) {
     if gs.winner.is_some() || gs.players[atk].weapon.is_none() || gs.players[atk].hero_attacks_this_turn != 0 {
         return;
@@ -924,13 +1173,13 @@ fn hero_attack_patron<A: Policy + ?Sized, B: Policy + ?Sized>(
     }
     let blk_dmg = gs.find_patron(target_uid).map(|(p, i)| gs.players[p].board[i].current_attack(gs)).unwrap_or(0);
     if w_fs {
-        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false);
+        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false, a0, a1);
         let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
         if alive && gs.winner.is_none() {
             gs.apply_hero_damage(atk, blk_dmg);
         }
     } else {
-        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false);
+        combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false, a0, a1);
         if gs.winner.is_none() {
             gs.apply_hero_damage(atk, blk_dmg);
         }
@@ -981,8 +1230,8 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
 
 /// Optional attack-step plays. Fast plays stay pending until damage; Instants
 /// can change which patrons exist before blockers are assigned.
-fn combat_window<A: Policy + ?Sized, B: Policy + ?Sized>(
-    gs: &mut GameState, atk: usize, attackers: &[AttackerInfo], before_blockers: bool, a0: &A, a1: &B,
+fn combat_window(
+    gs: &mut GameState, atk: usize, attackers: &[AttackerInfo], before_blockers: bool, a0: &dyn Policy, a1: &dyn Policy,
 ) -> bool {
     let mut acted = false;
     let def = 1 - atk;
@@ -1014,7 +1263,11 @@ fn combat_window<A: Policy + ?Sized, B: Policy + ?Sized>(
         } else {
             a1.choose_combat_play(gs, pidx, visible, before_blockers, &actions)
         };
-        if actions.get(choice).is_some_and(|&act| cast_hand_card(gs, pidx, act, false, a0, a1)) {
+        if actions.get(choice).is_some_and(|&act| match act {
+            Action::PlayCard { .. } => cast_hand_card(gs, pidx, act, false, a0, a1),
+            Action::PlayExile { .. } => cast_exile_card(gs, pidx, act, false, a0, a1),
+            _ => false,
+        }) {
             acted = true;
             passes = 0;
         } else {
@@ -1029,7 +1282,7 @@ fn combat_window<A: Policy + ?Sized, B: Policy + ?Sized>(
 /// blocks by the defender's policy. Damage resolves left-to-right with First
 /// Strike, simultaneous damage, Cleaving (both directions), Enrage triggers,
 /// weapon durability, and Sand Spear's post-attack Slumber.
-fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, atk: usize, a0: &A, a1: &B) {
+fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Policy) {
     if gs.winner.is_some() {
         return;
     }
@@ -1234,7 +1487,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
             let blk_dmg = gs.players[bp].board[bi].current_attack(gs);
             if atk_fs {
                 // First strike: attacker hits first.
-                combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl);
+                combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
                 let blocker_alive = gs
                     .find_patron(b_uid)
                     .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
@@ -1243,7 +1496,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
                     if is_hero {
                         gs.apply_hero_damage(atk, blk_dmg);
                     } else {
-                        combat_damage_to_patron(gs, atk, a_uid, blk_dmg, def, false);
+                        combat_damage_to_patron(gs, atk, a_uid, blk_dmg, def, false, a0, a1);
                     }
                 }
             } else {
@@ -1253,7 +1506,7 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
                 let exc_def_hero = if atk_cl { (atk_dmg - (blk_vit + h)).max(0) } else { 0 };
                 if is_hero {
                     // hero attacker: blocker takes damage, hero takes retaliation
-                    combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl);
+                    combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
                     if gs.winner.is_none() {
                         gs.apply_hero_damage(atk, blk_dmg);
                     }
@@ -1270,10 +1523,10 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
                     }
                     // Enrage triggers (blocker then attacker).
                     if atk_dmg > 0 {
-                        maybe_enrage(gs, def, b_uid, act_to_blk);
+                        maybe_enrage(gs, def, b_uid, act_to_blk, a0, a1);
                     }
                     if blk_dmg > 0 {
-                        maybe_enrage(gs, atk, a_uid, act_to_atk);
+                        maybe_enrage(gs, atk, a_uid, act_to_atk, a0, a1);
                     }
                     if exc_def_hero > 0 {
                         gs.apply_hero_damage(def, exc_def_hero + h);
@@ -1301,7 +1554,16 @@ fn run_attack_step<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a
 
 /// Apply combat damage to a patron (by uid), with Cleaving excess to the
 /// controller's opponent hero, and Enrage trigger.
-fn combat_damage_to_patron(gs: &mut GameState, tp: usize, uid: u32, raw: i32, source: usize, cleave: bool) {
+fn combat_damage_to_patron(
+    gs: &mut GameState,
+    tp: usize,
+    uid: u32,
+    raw: i32,
+    source: usize,
+    cleave: bool,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
+) {
     let h = gs.hardened_amount();
     let (vit_before, is_asleep) = match gs.find_patron(uid) {
         Some((p, i)) => (gs.players[p].board[i].vitality, gs.players[p].board[i].is_asleep()),
@@ -1321,19 +1583,19 @@ fn combat_damage_to_patron(gs: &mut GameState, tp: usize, uid: u32, raw: i32, so
         }
     }
     if actual > 0 || h > 0 {
-        maybe_enrage(gs, tp, uid, actual);
+        maybe_enrage(gs, tp, uid, actual, a0, a1);
     }
     gs.check_deaths();
 }
 
-fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32) {
+fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32, a0: &dyn Policy, a1: &dyn Policy) {
     let trig = gs
         .find_patron(uid)
         .map(|(p, i)| p == pidx && gs.players[p].board[i].has_keyword(Keywords::ENRAGE))
         .unwrap_or(false);
     if trig {
         let id = gs.find_patron(uid).map(|(p, i)| gs.players[p].board[i].id).unwrap();
-        card_hooks(id).on_enrage(gs, pidx, uid, dmg);
+        card_hooks(id).on_enrage(gs, pidx, uid, dmg, a0, a1);
     }
 }
 
@@ -1341,14 +1603,14 @@ fn maybe_enrage(gs: &mut GameState, pidx: usize, uid: u32, dmg: i32) {
 /// its cost, and its policy opts in, negate the caster's spell: move the spell
 /// to the top of the caster's deck and summon a 2/1 for the opponent. Returns
 /// true if the spell was negated.
-fn check_sand_monster<A: Policy + ?Sized, B: Policy + ?Sized>(
+fn check_sand_monster(
     gs: &mut GameState,
     caster: usize,
     opp: usize,
     spell_id: CardId,
     spell_uid: u32,
-    a0: &A,
-    a1: &B,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
 ) -> bool {
     // Sand Monster cannot negate a token spell (Prismatic Crystal).
     if card_def(spell_id).is_token {
@@ -1388,13 +1650,13 @@ fn check_sand_monster<A: Policy + ?Sized, B: Policy + ?Sized>(
 /// Dispell interrupt: if the opponent holds Dispell, can pay (3B), and opts in,
 /// negate a Node/Rune/Arena being played. Returns true if negated (caller sends
 /// the permanent card to the graveyard).
-fn check_dispell<A: Policy + ?Sized, B: Policy + ?Sized>(
+fn check_dispell(
     gs: &mut GameState,
     _caster: usize,
     opp: usize,
     perm_id: CardId,
-    a0: &A,
-    a1: &B,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
 ) -> bool {
     let disp_id = match crate::registry::id_by_name("Dispell") {
         Some(x) => x,
@@ -1457,13 +1719,13 @@ use crate::state::{StackItem, StackKind};
 /// Push a card onto the stack as a PlayCard item (cost already paid, card already
 /// removed from its zone by the caller). Then open a response window and, if this
 /// began from an empty stack on the initiator's turn outside combat, resolve.
-fn push_card_and_maybe_resolve<A: Policy + ?Sized, B: Policy + ?Sized>(
+fn push_card_and_maybe_resolve(
     gs: &mut GameState,
     pidx: usize,
     item: StackItem,
     open_window: bool,
-    a0: &A,
-    a1: &B,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
 ) {
     let was_empty = gs.stack.is_empty();
     gs.stack.push(item);
@@ -1477,7 +1739,7 @@ fn push_card_and_maybe_resolve<A: Policy + ?Sized, B: Policy + ?Sized>(
 
 /// Point-check interrupts on the current top spell (Sand Monster / Counterspell).
 /// Returns true if the top was negated and popped.
-fn interrupt_top_spell<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) -> bool {
+fn interrupt_top_spell(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> bool {
     let top = match gs.stack.last() {
         Some(t) if t.is_spell && !t.negated && t.card.is_some() => t.clone(),
         _ => return false,
@@ -1494,7 +1756,7 @@ fn interrupt_top_spell<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameStat
 }
 
 /// Open a response window: opponent then initiator may respond until both pass.
-fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, initiator: usize, a0: &A, a1: &B) {
+fn open_response_window(gs: &mut GameState, initiator: usize, a0: &dyn Policy, a1: &dyn Policy) {
     // First, point-check interrupt on the top spell.
     if interrupt_top_spell(gs, a0, a1) {
         if gs.stack.is_empty() {
@@ -1507,7 +1769,11 @@ fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameSta
     while consecutive_passes < 2 && safety < 20 && gs.winner.is_none() && !gs.stack.is_empty() {
         safety += 1;
         let resp = if next == 0 { a0.respond_to_stack(gs, next) } else { a1.respond_to_stack(gs, next) };
-        let acted = resp.is_some_and(|act| cast_hand_card(gs, next, act, true, a0, a1));
+        let acted = resp.is_some_and(|act| match act {
+            Action::PlayCard { .. } => cast_hand_card(gs, next, act, true, a0, a1),
+            Action::PlayExile { .. } => cast_exile_card(gs, next, act, true, a0, a1),
+            _ => false,
+        });
         if acted {
             consecutive_passes = 0;
             interrupt_top_spell(gs, a0, a1);
@@ -1518,19 +1784,18 @@ fn open_response_window<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameSta
     }
 }
 
-/// Common cast path: direct, combat and stack response plays all check the
-/// same timing, targets and costs. The caller owns any open response loop.
-fn cast_hand_card<A: Policy + ?Sized, B: Policy + ?Sized>(
-    gs: &mut GameState, pidx: usize, act: Action, responding: bool, a0: &A, a1: &B,
-) -> bool {
-    let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
-    let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
+fn finish_card_cast(
+    gs: &mut GameState,
+    pidx: usize,
+    c: CardInst,
+    speed: u8,
+    ti: TargetInfo,
+    alt_mode: u8,
+    responding: bool,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
+) {
     let d = c.def();
-    let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
-    let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode };
-    if !valid_target(gs, pidx, d.name, target) { return false; }
-    let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, alt_mode) else { return false };
-
     if d.kind == Kind::Spell && d.card_type.contains("Corrupt") {
         for pt in gs.players[pidx].board.iter_mut().filter(|p| p.name() == "Manaborn Centipede" && !p.is_asleep()) {
             pt.plus_counters += 1;
@@ -1543,20 +1808,18 @@ fn cast_hand_card<A: Policy + ?Sized, B: Policy + ?Sized>(
         && check_dispell(gs, pidx, opp, c.id, a0, a1)
     {
         gs.move_to_graveyard(c.owner, c);
-        return true;
+        return;
     }
     if speed == 2 && d.kind == Kind::Spell && check_sand_monster(gs, pidx, opp, c.id, c.uid, a0, a1) {
-        return true;
+        return;
     }
     let item = StackItem {
         uid: gs.new_uid(), controller: pidx, is_spell: d.kind == Kind::Spell,
         negated: false, kind: StackKind::PlayCard, card: Some(c), patron_uid: 0,
-        target_uid, target_pidx, target_kind, mode, alt_mode,
+        target_uid: ti.uid, target_pidx: ti.pidx, target_kind: ti.kind, mode: ti.mode, alt_mode,
+        extra_targets: ti.extra,
     };
     if speed == 2 {
-        // Instants resolve without adding to the pending stack. Sand Monster
-        // above is a dedicated interrupt; general nested Instant priority is
-        // not modeled here yet.
         resolve_stack_item(gs, item, a0, a1);
         gs.check_deaths();
     } else if responding {
@@ -1564,6 +1827,93 @@ fn cast_hand_card<A: Policy + ?Sized, B: Policy + ?Sized>(
     } else {
         push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
     }
+}
+
+/// Common cast path: direct, combat and stack response plays all check the
+/// same timing, targets and costs. The caller owns any open response loop.
+fn cast_hand_card(
+    gs: &mut GameState, pidx: usize, act: Action, responding: bool, a0: &dyn Policy, a1: &dyn Policy,
+) -> bool {
+    let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
+    let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
+    let d = c.def();
+    let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
+    let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode, extra: [0, 0] };
+    if !valid_target(gs, pidx, d.name, target) { return false; }
+    let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, alt_mode) else { return false };
+    finish_card_cast(gs, pidx, c, speed, target, alt_mode, responding, a0, a1);
+    true
+}
+
+fn cast_exile_card(
+    gs: &mut GameState, pidx: usize, act: Action, responding: bool, a0: &dyn Policy, a1: &dyn Policy,
+) -> bool {
+    let Action::PlayExile { exile_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
+    let Some((c_id, c_uid, c_name, exp_turn)) = gs.players[pidx].playable_exile.get(exile_idx).map(|(c, t)| (c.id, c.uid, c.name(), *t)) else {
+        return false;
+    };
+    if exp_turn < gs.turn_number {
+        return false;
+    }
+    let Some(speed) = legal_cast_speed(gs, pidx, c_id) else { return false };
+    let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode, extra: [0, 0] };
+    if !valid_target(gs, pidx, c_name, target) { return false; }
+    let Some((col, gray)) = hand_cast_cost(gs, pidx, c_id, alt_mode) else { return false };
+    if !gs.can_pay(pidx, col, gray) { return false; }
+    match (c_name, exile) {
+        ("Repress", Some(ExileCost::Hand(_))) => {}
+        ("Alpha Defender", Some(_)) if gs.in_attack_step => {}
+        ("Repress" | "Alpha Defender", _) | (_, Some(_)) => return false,
+        (_, None) => {}
+    }
+    match exile {
+        Some(ExileCost::Hand(uid)) => {
+            let Some(i) = gs.players[pidx].hand.iter().position(|c| c.uid == uid) else { return false };
+            let cost = gs.players[pidx].hand.remove(i);
+            if !cost.def().is_token {
+                gs.move_to_exile(cost.owner, cost);
+            }
+        }
+        Some(ExileCost::Board(uid)) if !exile_from_board(gs, pidx, uid) => return false,
+        _ => {}
+    }
+    gs.pay_cost(pidx, col, gray);
+    let (c, _) = gs.players[pidx].playable_exile.remove(exile_idx);
+    gs.players[pidx].exile.retain(|ec| ec.uid != c_uid);
+    finish_card_cast(gs, pidx, c, speed, target, alt_mode, responding, a0, a1);
+    true
+}
+
+fn cast_graveyard_card(
+    gs: &mut GameState, pidx: usize, gy_idx: usize, a0: &dyn Policy, a1: &dyn Policy,
+) -> bool {
+    let Some(c_id) = gs.players[pidx].graveyard.get(gy_idx).filter(|c| c.name() == "Junk Golem").map(|c| c.id) else {
+        return false;
+    };
+    let Some(speed) = legal_cast_speed(gs, pidx, c_id) else { return false };
+    let (col, gray, extra_tap) = junk_golem_gy_cost(gs);
+    if !gs.can_pay_extra(pidx, col, gray, extra_tap) {
+        return false;
+    }
+    gs.pay_cost_extra(pidx, col, gray, extra_tap);
+    let c = gs.players[pidx].graveyard.remove(gy_idx);
+    finish_card_cast(gs, pidx, c, speed, TargetInfo::default(), 0, false, a0, a1);
+    true
+}
+
+fn cast_shackling_card(
+    gs: &mut GameState, pidx: usize, hand_idx: usize, targets: [u32; 3], a0: &dyn Policy, a1: &dyn Policy,
+) -> bool {
+    let Some(c) = gs.players[pidx].hand.get(hand_idx).filter(|c| c.name() == "Shackling Chains") else {
+        return false;
+    };
+    let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
+    let target = TargetInfo { uid: targets[0], pidx: -1, kind: 1, mode: 0, extra: [targets[1], targets[2]] };
+    if !valid_target(gs, pidx, "Shackling Chains", target) {
+        return false;
+    }
+    let Some(c) = pay_card_cast(gs, pidx, hand_idx, None, 0) else { return false };
+    finish_card_cast(gs, pidx, c, speed, target, 0, false, a0, a1);
     true
 }
 
@@ -1576,7 +1926,7 @@ fn speed_code(s: Speed) -> u8 {
 }
 
 /// Resolve the stack LIFO until empty.
-fn resolve_stack<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0: &A, a1: &B) {
+fn resolve_stack(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) {
     while let Some(item) = gs.stack.pop() {
         if gs.winner.is_some() {
             break;
@@ -1593,7 +1943,7 @@ fn resolve_stack<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, a0:
 }
 
 /// Resolve a single stack item (a cast card or an activated ability).
-fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState, item: StackItem, a0: &A, a1: &B) {
+fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: &dyn Policy) {
     let pidx = item.controller;
     if item.kind == StackKind::Ability {
         // Fruit / Chromatic Golem tap abilities resolved from the stack.
@@ -1611,14 +1961,15 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
         None => return,
     };
     let d = card_def(c.id);
-    let ti = TargetInfo { uid: item.target_uid, pidx: item.target_pidx, kind: item.target_kind, mode: item.mode };
+    let ti = TargetInfo { uid: item.target_uid, pidx: item.target_pidx, kind: item.target_kind, mode: item.mode, extra: item.extra_targets };
     if !valid_target(gs, pidx, d.name, ti) {
         if !d.is_token { gs.move_to_graveyard(c.owner, c); }
         return;
     }
     match d.kind {
         Kind::Patron => {
-            let uid = gs.summon_patron(pidx, c.id);
+            let pol = if pidx == 0 { a0 } else { a1 };
+            let uid = gs.summon_patron_with(pidx, c.id, pol);
             if d.name == "Displaced Warrior" && item.alt_mode == 1 {
                 gs.grant_slumber(pidx, uid, 3);
             } else if d.name == "Greedy Goblin" && item.alt_mode == 2 {
@@ -1655,7 +2006,7 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
             }
             SpellSubtype::None => {
                 // Cast costs and Corrupt triggers were processed before resolution.
-                card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti);
+                card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti, a0, a1);
                 // Token spells (Prismatic Crystal) vanish rather than going to the graveyard.
                 // Entropic Reversal exiles itself (per card text / flag).
                 if d.is_token {

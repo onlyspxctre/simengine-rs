@@ -29,6 +29,8 @@ static MANA_SLICE: ManaSlice = ManaSlice;
 static MANA_SHIELD: ManaShield = ManaShield;
 static FOK: FlashOfKnowledge = FlashOfKnowledge;
 static REPRESS: Repress = Repress;
+static MIND_SCRAMBLE: MindScramble = MindScramble;
+static RETROSPECTION: Retrospection = Retrospection;
 static METEOR: MeteorShower = MeteorShower;
 static BANISH: Banish = Banish;
 static PROPHECY: AncientProphecy = AncientProphecy;
@@ -165,8 +167,8 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: base(48, "Mana Shield", Arcadia, Spell, 1, 0, Instant), hooks: &MANA_SHIELD },
     CardEntry { def: base(49, "Mana Slice", Arcadia, Spell, 1, 0, Instant), hooks: &MANA_SLICE },
     CardEntry { def: CardDef { card_type: "Mind", ..base(50, "Repress", Arcadia, Spell, 1, 1, Slow) }, hooks: &REPRESS },
-    CardEntry { def: CardDef { card_type: "Corrupt, Mind", ..base(51, "Mind Scramble", Arcadia, Spell, 2, 0, Fast) }, hooks: &VANILLA },
-    CardEntry { def: CardDef { card_type: "Mind", ..base(52, "Retrospection", Arcadia, Spell, 1, 1, Slow) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { card_type: "Corrupt, Mind", ..base(51, "Mind Scramble", Arcadia, Spell, 2, 0, Fast) }, hooks: &MIND_SCRAMBLE },
+    CardEntry { def: CardDef { card_type: "Mind", ..base(52, "Retrospection", Arcadia, Spell, 1, 1, Slow) }, hooks: &RETROSPECTION },
     CardEntry { def: base(53, "Ancient Prophecy", Arcadia, Spell, 2, 1, Slow), hooks: &PROPHECY },
     CardEntry { def: base(54, "Dispell", Arcadia, Spell, 3, 0, Fast), hooks: &VANILLA },
     CardEntry { def: CardDef { card_type: "Mind", ..base(55, "Flash of Knowledge", Arcadia, Spell, 2, 2, Fast) }, hooks: &FOK },

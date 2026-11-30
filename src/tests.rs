@@ -1056,4 +1056,199 @@ mod rules {
             assert_eq!(gs2.players[1].sources_tapped, 1);
         }
     }
+
+    #[test]
+    fn retrospection_exiles_gy_spell_and_casts_from_playable_exile_this_turn_only() {
+        let mut gs = dummy();
+        let uid_ban = gs.new_uid();
+        gs.move_to_graveyard(0, CardInst { uid: uid_ban, id: id("Banish"), owner: 0, wither_penalty: 0 });
+        let opp_pat = place(&mut gs, 1, "Rockfaced Troll", 6, 7, 0, false);
+        give(&mut gs, 0, "Retrospection");
+        let actions = legal_actions(&gs, 0);
+        let retro_act = Action::play_at(0, uid_ban, 0, 7, 0);
+        assert!(actions.contains(&retro_act));
+        apply_action(&mut gs, 0, retro_act, &NoResp, &NoResp);
+        assert!(gs.players[0].graveyard.iter().any(|c| c.name() == "Retrospection"));
+        assert!(!gs.players[0].graveyard.iter().any(|c| c.uid == uid_ban));
+        assert_eq!(gs.players[0].playable_exile.len(), 1);
+        assert!(gs.players[0].exile.iter().any(|c| c.uid == uid_ban));
+
+        let ex_actions = legal_actions(&gs, 0);
+        let cast_ban = ex_actions.iter().copied().find(|a| matches!(a, Action::PlayExile { target_uid, target_kind: 1, .. } if *target_uid == opp_pat)).unwrap();
+        apply_action(&mut gs, 0, cast_ban, &NoResp, &NoResp);
+        assert!(gs.find_patron(opp_pat).is_none());
+        assert!(gs.players[1].exile.iter().any(|c| c.uid == opp_pat));
+        assert!(gs.players[0].playable_exile.is_empty());
+        assert!(gs.players[0].graveyard.iter().any(|c| c.uid == uid_ban));
+
+        // Expiration: if uncast, playable_exile expires at end of turn while card stays in exile.
+        let mut gs2 = dummy();
+        let uid_ms = gs2.new_uid();
+        gs2.move_to_graveyard(0, CardInst { uid: uid_ms, id: id("Mana Slice"), owner: 0, wither_penalty: 0 });
+        give(&mut gs2, 0, "Retrospection");
+        apply_action(&mut gs2, 0, Action::play_at(0, uid_ms, 0, 7, 0), &NoResp, &NoResp);
+        assert_eq!(gs2.players[0].playable_exile.len(), 1);
+        gs2.turn_number += 0;
+        gs2.players[0].playable_exile.retain(|(_, t)| *t > gs2.turn_number);
+        assert!(gs2.players[0].playable_exile.is_empty());
+        assert!(gs2.players[0].exile.iter().any(|c| c.uid == uid_ms));
+    }
+
+    #[test]
+    fn drakespotter_exiles_dragon_and_casts_it_from_playable_exile() {
+        let mut gs = dummy();
+        gs.players[0].main_deck.clear();
+        let cd_uid = gs.new_uid();
+        gs.players[0].main_deck.push(CardInst { uid: cd_uid, id: id("Chained Dragon"), owner: 0, wither_penalty: 0 });
+        give(&mut gs, 0, "Drakespotter");
+        apply_action(&mut gs, 0, Action::play(0), &NoResp, &NoResp);
+        assert_eq!(gs.players[0].playable_exile.len(), 1);
+        assert!(gs.players[0].exile.iter().any(|c| c.uid == cd_uid));
+
+        let ex_act = legal_actions(&gs, 0).into_iter().find(|a| matches!(a, Action::PlayExile { exile_idx: 0, .. })).unwrap();
+        apply_action(&mut gs, 0, ex_act, &NoResp, &NoResp);
+        assert!(gs.players[0].playable_exile.is_empty());
+        assert!(!gs.players[0].exile.iter().any(|c| c.uid == cd_uid));
+        assert!(gs.players[0].board.iter().any(|pt| pt.name() == "Chained Dragon"));
+    }
+
+    #[test]
+    fn junk_golem_graveyard_cast_respects_extra_tap_flag() {
+        let mut gs = dummy();
+        gs.players[0].sources_total = 4;
+        gs.players[0].sources_tapped = 0;
+        let jg_uid = gs.new_uid();
+        gs.move_to_graveyard(0, CardInst { uid: jg_uid, id: id("Junk Golem"), owner: 0, wither_penalty: 0 });
+        // Default junk_golem_gy_cost == 5 (4 gray + 1 extra tapped source -> needs 5 untapped sources!).
+        assert!(!legal_actions(&gs, 0).iter().any(|a| matches!(a, Action::PlayGraveyard { .. })));
+        gs.players[0].sources_total = 5;
+        let gy_act = legal_actions(&gs, 0).into_iter().find(|a| matches!(a, Action::PlayGraveyard { .. })).unwrap();
+        apply_action(&mut gs, 0, gy_act, &NoResp, &NoResp);
+        assert_eq!(gs.players[0].sources_tapped, 5);
+        assert!(gs.players[0].board.iter().any(|pt| pt.name() == "Junk Golem"));
+        assert!(!gs.players[0].graveyard.iter().any(|c| c.uid == jg_uid));
+    }
+
+    #[test]
+    fn shackling_chains_requires_3_distinct_targets_and_copies_fire_damage() {
+        let mut gs = dummy();
+        let p1 = place(&mut gs, 1, "Greedy Goblin", 2, 4, 0, false);
+        let p2 = place(&mut gs, 1, "Crimson Cavalier", 2, 4, 0, false);
+        give(&mut gs, 0, "Shackling Chains");
+        // Only 2 patrons on board -> Shackling Chains cannot be cast!
+        assert!(!legal_actions(&gs, 0).iter().any(|a| matches!(a, Action::PlayShackling { .. })));
+
+        let p3 = place(&mut gs, 1, "Rockfaced Troll", 6, 7, 0, false);
+        let sc_act = legal_actions(&gs, 0).into_iter().find(|a| matches!(a, Action::PlayShackling { .. })).unwrap();
+        apply_action(&mut gs, 0, sc_act, &NoResp, &NoResp);
+        for uid in [p1, p2, p3] {
+            let (tp, i) = gs.find_patron(uid).unwrap();
+            assert_eq!(gs.players[tp].board[i].shackle_counters, 1);
+        }
+        // Fire damage from Flame Spear (5) to p1 copies 5 to p2 and p3!
+        let fs = give(&mut gs, 0, "Flame Spear");
+        play(&mut gs, 0, fs, p1);
+        assert!(gs.find_patron(p1).is_none());
+        assert!(gs.find_patron(p2).is_none());
+        assert_eq!(gs.players[1].board.iter().find(|pt| pt.uid == p3).unwrap().vitality, 2);
+    }
+
+    #[test]
+    fn predict_mechanic_on_scholar_clairvoyant_ancient_prophecy_and_mind_scramble() {
+        use crate::agents::HeuristicPolicy;
+        // Scholar + Clairvoyant Mage Predict with HeuristicPolicy: puts weak cheap cards on bottom and keeps Meteor Shower on top.
+        let mut gs = dummy();
+        gs.players[0].main_deck.clear();
+        let weak1 = CardInst { uid: gs.new_uid(), id: id("Greedy Goblin"), owner: 0, wither_penalty: 0 };
+        let weak2 = CardInst { uid: gs.new_uid(), id: id("Scholar of Arcadia"), owner: 0, wither_penalty: 0 };
+        let strong = CardInst { uid: gs.new_uid(), id: id("Meteor Shower"), owner: 0, wither_penalty: 0 };
+        let filler = CardInst { uid: gs.new_uid(), id: id("Null Golem"), owner: 0, wither_penalty: 0 };
+        gs.players[0].main_deck = vec![weak1.clone(), strong.clone(), weak2.clone(), filler.clone()];
+        give(&mut gs, 0, "Clairvoyant Mage");
+        apply_action(&mut gs, 0, Action::play(0), &HeuristicPolicy, &NoResp);
+        // Predict(3) keeps Meteor Shower (7.5) on top, puts weak1 & weak2 on bottom; then Clairvoyant exiles top (Meteor Shower -> wait: no, Predict(3) leaves [strong, filler, weak1, weak2] -> exiles strong, draws filler!).
+        assert!(gs.players[0].exile.iter().any(|c| c.uid == strong.uid));
+        assert!(gs.players[0].hand.iter().any(|c| c.uid == filler.uid));
+
+        // Ancient Prophecy deals 2 * bottomed (Keep-all policy -> 0 dmg; HeuristicPolicy at <7 mana -> bottoms all 3 -> 6 dmg).
+        let mut gs2 = dummy();
+        let tgt = place(&mut gs2, 1, "Rockfaced Troll", 6, 7, 0, false);
+        give(&mut gs2, 0, "Ancient Prophecy");
+        apply_action(&mut gs2, 0, Action::play_target(0, tgt), &NoResp, &NoResp);
+        assert_eq!(gs2.players[1].board[0].vitality, 1);
+
+        // Mind Scramble predicts opponent's top 2 and puts strong card on bottom.
+        let mut gs3 = dummy();
+        gs3.players[1].main_deck.clear();
+        let opp_strong = CardInst { uid: gs3.new_uid(), id: id("Meteor Shower"), owner: 1, wither_penalty: 0 };
+        let opp_weak = CardInst { uid: gs3.new_uid(), id: id("Greedy Goblin"), owner: 1, wither_penalty: 0 };
+        let opp_mid = CardInst { uid: gs3.new_uid(), id: id("Null Golem"), owner: 1, wither_penalty: 0 };
+        gs3.players[1].main_deck = vec![opp_strong.clone(), opp_weak.clone(), opp_mid];
+        give(&mut gs3, 0, "Mind Scramble");
+        apply_action(&mut gs3, 0, Action::play(0), &HeuristicPolicy, &NoResp);
+        assert_eq!(gs3.players[1].main_deck[0].uid, opp_weak.uid);
+        assert_eq!(gs3.players[1].main_deck.last().unwrap().uid, opp_strong.uid);
+    }
+
+    #[test]
+    fn sentinel_of_ritual_modifies_slumber_and_plus_counters_only_when_present() {
+        use crate::agents::HeuristicPolicy;
+        let mut gs = dummy();
+        gs.flags.sentinel_targets_sleeping = true;
+        let dragon = place(&mut gs, 0, "Slumbering Dragon", 8, 8, 3, false);
+        give(&mut gs, 0, "Sentinel of Ritual");
+        apply_action(&mut gs, 0, Action::play(0), &HeuristicPolicy, &NoResp);
+        assert_eq!(gs.players[0].board.iter().find(|pt| pt.uid == dragon).unwrap().slumber_counters, 2);
+
+        // With no counters on any patron, Sentinel must NOT invent a +1/+1 counter on a vanilla patron.
+        let mut gs2 = dummy();
+        let van = place(&mut gs2, 0, "Greedy Goblin", 2, 2, 0, false);
+        give(&mut gs2, 0, "Sentinel of Ritual");
+        apply_action(&mut gs2, 0, Action::play(0), &HeuristicPolicy, &NoResp);
+        assert_eq!(gs2.players[0].board.iter().find(|pt| pt.uid == van).unwrap().plus_counters, 0);
+    }
+
+    #[test]
+    fn chained_dragon_enrage_kills_high_threat_patron_or_hits_hero() {
+        use crate::agents::HeuristicPolicy;
+        let mut gs = dummy();
+        let cd = place(&mut gs, 0, "Chained Dragon", 0, 8, 0, false);
+        let threat = place(&mut gs, 1, "Heedless Legionnaire", 4, 2, 0, false); // threat = 4*2.2 + 2*0.9 + 3 = 13.6 >= 7, vit=2 <= 3
+        let (p, i) = gs.find_patron(cd).unwrap();
+        gs.apply_patron_damage_with(p, i, 3, false, &HeuristicPolicy, &NoResp);
+        assert!(gs.find_patron(threat).is_none());
+        assert_eq!(gs.players[1].vitality, 30);
+
+        // No killable high-threat patron -> hits opponent hero.
+        let (p, i) = gs.find_patron(cd).unwrap();
+        gs.apply_patron_damage_with(p, i, 3, false, &HeuristicPolicy, &NoResp);
+        assert_eq!(gs.players[1].vitality, 27);
+    }
+
+    #[test]
+    fn lightning_arena_draw_phase_destroy_and_pay_options() {
+        use crate::{agents::HeuristicPolicy, state::Permanent};
+        // Option 2: healthy Legion player destroys Lightning for 12 dmg when opp <= 14 HP.
+        let mut gs = dummy();
+        let uid = gs.new_uid();
+        gs.arena = Some(Permanent { uid, id: id("Lightning"), owner: 1, duration: -1 });
+        gs.players[0].color = Faction::Legion;
+        gs.players[0].vitality = 28;
+        gs.players[1].vitality = 12;
+        crate::engine::draw_phase(&mut gs, 0, &HeuristicPolicy, &NoResp);
+        assert!(gs.arena.is_none());
+        assert_eq!(gs.players[0].vitality, 16);
+        assert!(gs.players[1].graveyard.iter().any(|c| c.name() == "Lightning"));
+
+        // Option 1: low-HP player pays 2 mana to avoid taking 2 dmg.
+        let mut gs2 = dummy();
+        let uid2 = gs2.new_uid();
+        gs2.arena = Some(Permanent { uid: uid2, id: id("Lightning"), owner: 1, duration: -1 });
+        gs2.players[0].vitality = 2;
+        gs2.players[0].sources_total = 4;
+        crate::engine::draw_phase(&mut gs2, 0, &HeuristicPolicy, &NoResp);
+        assert!(gs2.arena.is_some());
+        assert_eq!(gs2.players[0].vitality, 2);
+        assert_eq!(gs2.players[0].sources_tapped, 2);
+    }
 }

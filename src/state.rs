@@ -346,6 +346,7 @@ pub struct StackItem {
     pub target_kind: u8,
     pub mode: u8,
     pub alt_mode: u8,
+    pub extra_targets: [u32; 2],
 }
 
 #[derive(Clone, Copy, PartialEq)]

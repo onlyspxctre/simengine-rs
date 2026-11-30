@@ -9,6 +9,7 @@
 //! Static data (`CardDef`) and behavior (`dyn CardHooks`) are kept separate so
 //! the data stays `Copy` and cache-friendly while behavior is polymorphic.
 
+use crate::action::Policy;
 use crate::state::GameState;
 use crate::types::*;
 
@@ -17,13 +18,31 @@ use crate::types::*;
 pub trait CardHooks: Sync {
     /// Spell resolution (for Kind::Spell). `pidx` is the caster; `target` is an
     /// optional target uid chosen by the agent.
-    fn on_resolve(&self, _gs: &mut GameState, _pidx: usize, _self_uid: u32, _target: TargetInfo) {}
+    fn on_resolve(
+        &self,
+        _gs: &mut GameState,
+        _pidx: usize,
+        _self_uid: u32,
+        _target: TargetInfo,
+        _a0: &dyn Policy,
+        _a1: &dyn Policy,
+    ) {
+    }
 
     /// Bloom trigger, fired as part of summoning a patron.
-    fn on_bloom(&self, _gs: &mut GameState, _pidx: usize, _self_uid: u32) {}
+    fn on_bloom(&self, _gs: &mut GameState, _pidx: usize, _self_uid: u32, _policy: &dyn Policy) {}
 
     /// Enrage trigger (patron took or had-prevented damage).
-    fn on_enrage(&self, _gs: &mut GameState, _pidx: usize, _self_uid: u32, _dmg: i32) {}
+    fn on_enrage(
+        &self,
+        _gs: &mut GameState,
+        _pidx: usize,
+        _self_uid: u32,
+        _dmg: i32,
+        _a0: &dyn Policy,
+        _a1: &dyn Policy,
+    ) {
+    }
 
     /// Static cost modifier (e.g. Vengeful Dragon, Mana Shield, Slumbering Dragon).
     /// `printed` is the cost from the game preset, before dynamic modifiers.
@@ -42,8 +61,9 @@ impl CardHooks for Vanilla {}
 pub struct TargetInfo {
     pub uid: u32,
     pub pidx: i32,   // -1 if unused
-    pub kind: u8,    // 0 none, 1 patron, 2 hero, 3 weapon, 4 node, 5 arena, 6 rune
+    pub kind: u8,    // 0 none, 1 patron, 2 hero, 3 weapon, 4 node, 5 arena, 6 rune, 7 gy_spell
     pub mode: u8,    // card-specific sub-mode (e.g. Time Passage damage vs heal)
+    pub extra: [u32; 2],
 }
 
 /// A registry row: static data + behavior.
