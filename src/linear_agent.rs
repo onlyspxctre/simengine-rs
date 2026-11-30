@@ -13,7 +13,6 @@
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::engine::{apply_action_eval, legal_actions};
-use crate::registry::card_def;
 use crate::state::GameState;
 use crate::types::*;
 
@@ -142,30 +141,26 @@ impl Policy for LinearPolicy {
     // Reuse the heuristic's competent blocking + interrupt behavior as the
     // non-action-phase policy (these aren't the main-phase decision LinearAgent
     // improves, and a learned blocker is out of scope here).
+    fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
+        crate::agents::heuristic_outrider_pay(gs, pidx, cost)
+    }
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
         crate::agents::heuristic_block_plan(gs, pidx, attackers)
     }
     fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
-        gs.players[pidx]
-            .hand
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| gs.printed_total_cost(c.id) > 3)
-            .map(|(i, _)| i)
-            .collect()
+        crate::agents::heuristic_mulligan(gs, pidx)
     }
     fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
-        idx.sort_by_key(|&i| gs.printed_total_cost(gs.players[pidx].hand[i].id));
-        idx.into_iter().take(n).collect()
+        crate::agents::heuristic_discards(gs, pidx, n)
     }
-    fn sand_monster(&self, gs: &GameState, _pidx: usize, spell_id: CardId) -> bool {
-        let d = card_def(spell_id);
-        matches!(d.name, "Meteor Shower" | "Banish" | "Flame Spear" | "Ancient Prophecy"
-            | "Eternal Slumber" | "Eclipse the Sun" | "Lightning") || gs.printed_total_cost(spell_id) >= 3
+    fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
+        crate::agents::heuristic_sand_monster(gs, pidx, spell_id)
     }
-    fn cast_dispell(&self, _gs: &GameState, _pidx: usize, name: &str) -> bool {
-        matches!(name, "The Godrays" | "Shifting Entropy" | "Warped Reality" | "Lightning")
+    fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
+        crate::agents::heuristic_cast_dispell(gs, pidx, name)
+    }
+    fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+        crate::agents::heuristic_respond_to_stack(gs, pidx)
     }
 }
 

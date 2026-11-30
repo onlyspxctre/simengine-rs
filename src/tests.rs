@@ -962,4 +962,98 @@ mod rules {
         assert_eq!(gs.players[1].floating_colored, 1);
         assert!(!gs.players[1].graveyard.iter().any(|c| c.name() == "Prismatic Crystal"));
     }
+
+    #[test]
+    fn exact_dfs_blocking_survives_mixed_attack() {
+        use crate::agents::heuristic_block_plan;
+        let mut gs = dummy();
+        gs.players[1].vitality = 5;
+        // 4/2 First Strike + 4/3 vanilla vs 2/5 + 2/2 blockers:
+        // Putting 2/5 on First Strike kills 4/2 and survives at 1 HP; 2/2 chumps 4/3.
+        let a1 = place(&mut gs, 0, "Heedless Legionnaire", 4, 2, 0, false);
+        let a2 = place(&mut gs, 0, "Minotaur", 4, 3, 0, false);
+        let b_big = place(&mut gs, 1, "Beta Defender", 2, 5, 0, false);
+        let b_small = place(&mut gs, 1, "Beta Defender", 2, 2, 0, false);
+        let attackers = [
+            AttackerInfo { uid: a1, is_hero: false, attack: 4, keywords: Keywords::FIRST_STRIKE, vitality: 2, blocker_uid: None },
+            AttackerInfo { uid: a2, is_hero: false, attack: 4, keywords: 0, vitality: 3, blocker_uid: None },
+        ];
+        let plan = heuristic_block_plan(&gs, 1, &attackers);
+        assert_eq!(plan[0], Some(b_big));
+        assert_eq!(plan[1], Some(b_small));
+    }
+
+    #[test]
+    fn heuristic_holds_mana_shield_and_arcadia_mana_and_spares_unused_dork() {
+        use crate::agents::HeuristicPolicy;
+        let mut gs = dummy();
+        gs.players[0].color = Faction::Arcadia;
+        gs.players[0].sources_total = 3;
+        gs.players[0].sources_tapped = 0;
+        gs.players[1].sources_total = 4;
+        place(&mut gs, 1, "Greedy Goblin", 2, 2, 0, false);
+        place(&mut gs, 1, "Crimson Cavalier", 3, 2, 0, false);
+        // Holding Beta Defender (hold=2) + Mind Scramble (cost 2, 3-2=1 < 2) + unused Scarlet Defect.
+        give(&mut gs, 0, "Beta Defender");
+        give(&mut gs, 0, "Mind Scramble");
+        place(&mut gs, 0, "Scarlet Defect", 1, 1, 0, false);
+        let actions = legal_actions(&gs, 0);
+        // Should Pass to keep Beta Defender mana open rather than casting Mind Scramble or saccing Scarlet Defect.
+        assert_eq!(actions[HeuristicPolicy.choose_action(&gs, 0, &actions)], Action::Pass);
+    }
+
+    #[test]
+    fn defender_cracks_prismatic_crystal_and_finishes_blocked_attacker_with_mana_slice() {
+        use crate::{agents::HeuristicPolicy, linear_agent::LinearPolicy};
+        let linear = LinearPolicy::default();
+        for defender in [&HeuristicPolicy as &dyn Policy, &linear] {
+            let mut gs = dummy();
+            gs.players[1].vitality = 6;
+            gs.players[1].sources_total = 1;
+            gs.players[1].sources_tapped = 0;
+            let atk_uid = place(&mut gs, 0, "Alpha Defender", 6, 6, 0, false);
+            give(&mut gs, 1, "Prismatic Crystal");
+            give(&mut gs, 1, "Beta Defender");
+            attack(&mut gs, &NoResp, defender);
+            assert_eq!(gs.winner, None);
+            assert_eq!(gs.players[1].vitality, 6);
+            assert!(gs.find_patron(atk_uid).is_some());
+
+            // With vitality=10, 2/2 Beta Defender blocks the 4/4 attacker and Mana Slice finishes it after blockers.
+            let mut gs2 = dummy();
+            gs2.players[1].vitality = 10;
+            gs2.players[1].sources_total = 2;
+            gs2.players[1].sources_tapped = 0;
+            let atk2 = place(&mut gs2, 0, "Crimson Cavalier", 4, 4, 0, false);
+            place(&mut gs2, 1, "Beta Defender", 2, 2, 0, false);
+            give(&mut gs2, 1, "Mana Slice");
+            attack(&mut gs2, &NoResp, defender);
+            assert!(gs2.find_patron(atk2).is_none());
+            assert_eq!(gs2.players[1].floating_colored, 1); // out-of-turn refund
+        }
+    }
+
+    #[test]
+    fn both_default_policies_respond_on_stack_and_pay_outrider() {
+        use crate::{agents::HeuristicPolicy, linear_agent::LinearPolicy};
+        let linear = LinearPolicy::default();
+        for policy in [&HeuristicPolicy as &dyn Policy, &linear] {
+            let mut gs = dummy();
+            gs.players[0].vitality = 20;
+            assert!(policy.outrider_pay(&gs, 0, 3));
+            gs.players[0].vitality = 4;
+            assert!(!policy.outrider_pay(&gs, 0, 3));
+
+            // Stack response: P0 (active) casts Mind Scramble, P1 responds with Flash of Knowledge (1B Instant).
+            let mut gs2 = dummy();
+            gs2.players[1].sources_total = 3;
+            gs2.players[1].sources_tapped = 0;
+            give(&mut gs2, 0, "Mind Scramble");
+            let fok_deck_len = gs2.players[1].main_deck.len();
+            give(&mut gs2, 1, "Flash of Knowledge");
+            apply_action(&mut gs2, 0, Action::play(0), &NoResp, policy);
+            assert_eq!(gs2.players[1].main_deck.len(), fok_deck_len - 2);
+            assert_eq!(gs2.players[1].sources_tapped, 1);
+        }
+    }
 }

@@ -128,17 +128,25 @@ impl Policy for FlatMcPolicy {
         crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
     }
 
+    fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
+        crate::agents::heuristic_outrider_pay(gs, pidx, cost)
+    }
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
         heuristic_block_plan(gs, pidx, attackers)
     }
     fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
-        gs.players[pidx].hand.iter().enumerate()
-            .filter(|(_, c)| gs.printed_total_cost(c.id) > 3)
-            .map(|(i, _)| i).collect()
+        crate::agents::heuristic_mulligan(gs, pidx)
     }
     fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..gs.players[pidx].hand.len()).collect();
-        idx.sort_by_key(|&i| gs.printed_total_cost(gs.players[pidx].hand[i].id));
-        idx.into_iter().take(n).collect()
+        crate::agents::heuristic_discards(gs, pidx, n)
+    }
+    fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
+        crate::agents::heuristic_sand_monster(gs, pidx, spell_id)
+    }
+    fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
+        crate::agents::heuristic_cast_dispell(gs, pidx, name)
+    }
+    fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+        crate::agents::heuristic_respond_to_stack(gs, pidx)
     }
 }

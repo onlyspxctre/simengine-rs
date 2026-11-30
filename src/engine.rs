@@ -712,7 +712,7 @@ fn main_window(gs: &GameState, pidx: usize) -> bool {
 
 /// Timing for a proposed cast, including card-specific overrides. Only spells
 /// are affected by Shifting Entropy; Timeline Remnant covers all plays.
-fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
+pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
     let d = card_def(id);
     if gs.winner.is_some() || matches!(d.name, "Sand Monster" | "Dispell" | "Counterspell") {
         return None; // dedicated interrupt paths, not ordinary casts
@@ -743,7 +743,7 @@ fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
     legal.then_some(speed)
 }
 
-fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: u8) -> Option<(i32, i32)> {
+pub(crate) fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: u8) -> Option<(i32, i32)> {
     let cost = gs.card_cost(pidx, id);
     match (card_def(id).name, alt_mode) {
         ("Displaced Warrior", 1) => Some((1, 0)),
@@ -1673,7 +1673,7 @@ fn resolve_stack_item<A: Policy + ?Sized, B: Policy + ?Sized>(gs: &mut GameState
 
 /// Whether a ready attacker should be sent this combat (tactical selectivity,
 /// shared by all agents; mirrors Python _try_attack_step). `h` is Hardened.
-fn should_send_attacker(
+pub(crate) fn should_send_attacker(
     gs: &GameState,
     atk: usize,
     def: usize,
