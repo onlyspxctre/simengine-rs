@@ -7,7 +7,7 @@ the Rust LinearAgent uses are regenerated. Rebuild with `maturin develop
 --release` afterward to bake them in.
 
 Usage:
-    python3 python/fit_weights.py --version v12 -n 4000 --epochs 80
+    python3 python/fit_weights.py --version edge -n 4000 --epochs 80
 """
 
 from __future__ import annotations

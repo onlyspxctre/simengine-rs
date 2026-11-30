@@ -1,6 +1,6 @@
-"""Co-optimize the five v11 or v12 lists with Rust batch games.
+"""Co-optimize an edge or archived preset with Rust batch games.
 
-    python python/co_optimize.py --version v12 --seconds 60 --python-games 400
+    python python/co_optimize.py --version edge --seconds 60 --python-games 400
 
 Search time excludes holdouts. A round's swaps are committed together, so no
 list gets to optimize against a list updated earlier in that same round. For a
@@ -17,11 +17,10 @@ from multiprocessing import get_context
 import os
 from pathlib import Path
 import random
-import re
 import time
 
 import sim_core
-from sim_presets import CURRENT_VERSION, WORKSPACE, get_preset, overrides_for
+from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 JUDGES = (1, 0)  # Linear first, Heuristic second
 AGENT_NAMES = {1: "Linear", 0: "Heuristic"}
@@ -31,15 +30,14 @@ BLOCK = 1_000_000_000  # disjoint search stages and holdout seed ranges
 HOLDOUT_BLOCK = BLOCK * 1_000_000
 
 
-def card_pools(preset, colors, rules_path):
-    # Only uncommented printed cards are eligible. The registry still holds
-    # older cards (e.g. Chained Dragon and Galactic Collapse) for legacy presets.
-    printed = set(re.findall(r"^[ \t]*\\item\s+\\textbf\{([^{}]+)\}", rules_path.read_text(), re.M))
+def card_pools(preset, colors):
+    # Edge has already been filtered by the printed rules. Archived presets
+    # use their saved card catalog, never today's printed pool.
     rust_names = {card["name"] for card in sim_core.dump_cards()}
     return {
         color: frozenset(
-            name for name in (printed & rust_names & preset.cards.keys())
-            if not preset.cards[name].is_token and preset.cards[name].faction in (color, "Neutral")
+            name for name, card in preset.cards.items()
+            if name in rust_names and not card.is_token and card.faction in (color, "Neutral")
         ) for color in colors
     }
 
@@ -230,7 +228,7 @@ def show_holdouts(label, result):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", choices=("v11", "v12"), default=CURRENT_VERSION)
+    ap.add_argument("--version", choices=list_presets(), default=CURRENT_VERSION)
     ap.add_argument("--seconds", type=float, default=60, help="search budget; 0 with --rounds disables the timer")
     ap.add_argument("--rounds", type=int, help="optional cap on search rounds")
     ap.add_argument("--seed", type=int, default=11_000_000)
@@ -251,8 +249,7 @@ def main():
     # Keep all five lists even when the archived four-deck v11 matrix omitted one.
     shipped = {name: dict(sorted(spec["cards"].items())) for name, spec in p.decks.items()}
     colors = {name: p.decks[name]["color"] for name in shipped}
-    rules_path = WORKSPACE / "card_game.tex"
-    pools = card_pools(p, set(colors.values()), rules_path)
+    pools = card_pools(p, set(colors.values()))
     for name, cards in shipped.items():
         check_deck(cards, pools[colors[name]])
     judge = Referee(shipped, partial(rust_batch, colors, p.rule_flags, overrides=overrides_for(p.version)))

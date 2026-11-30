@@ -9,7 +9,7 @@ Agents: 0 heuristic, 1 linear, 2 mcts, 3 flatmc, 4 fastflatmc, 5 fastflatmc-line
         6 wideflatmc.
 
 Usage:
-    python3 python/run_sim.py --version v12 --agent 1 -n 1000
+    python3 python/run_sim.py --version edge --agent 1 -n 1000
     python3 python/run_sim.py --version v1  --agent 6 -n 200   # strong referee on v1
 """
 

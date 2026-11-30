@@ -1,7 +1,13 @@
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from co_optimize import WORKSPACE, Referee, card_pools, check_deck, get_preset, holdouts, opponents, swaps
-from sim_presets import CURRENT_VERSION, overrides_for
+import sim_presets
+from co_optimize import Referee, card_pools, check_deck, holdouts, opponents, swaps
+from sim_presets import CURRENT_VERSION, RULES_PATH, get_preset, list_presets, overrides_for, printed_card_names
 
 
 class CoOptimizeTests(unittest.TestCase):
@@ -9,7 +15,7 @@ class CoOptimizeTests(unittest.TestCase):
         p = get_preset(CURRENT_VERSION)
         self.assertIn("Control Ankhena", p.decks)
         colors = {spec["color"] for spec in p.decks.values()}
-        pools = card_pools(p, colors, WORKSPACE / "card_game.tex")
+        pools = card_pools(p, colors)
         self.assertNotIn("Chained Dragon", pools["Legion"])
         self.assertNotIn("Galactic Collapse", pools["Arcadia"])
         for spec in p.decks.values():
@@ -23,8 +29,57 @@ class CoOptimizeTests(unittest.TestCase):
                 self.assertEqual({k: v for k, v in delta.items() if v}, {cut: -1, add: 1})
             self.assertEqual(stock, before)
 
-    def test_v11_archived_overrides_and_canonical_v12(self):
-        self.assertEqual(overrides_for("v12"), {})
+    def test_edge_uses_printed_pool_without_changing_archived_v11(self):
+        archived = get_preset("v11")
+        current = get_preset("edge")
+        self.assertIn("edge", list_presets())
+        retired = {"Ogre of the Acre", "Rockfaced Troll"}
+        printed = printed_card_names()
+        self.assertTrue(retired <= archived.cards.keys())
+        self.assertTrue(retired.isdisjoint(printed))
+        self.assertTrue(retired.isdisjoint(current.cards))
+        self.assertTrue({name for name, card in current.cards.items() if not card.is_token} <= printed)
+        self.assertIn("Mana Shield Token", current.cards)
+        self.assertTrue(retired <= card_pools(archived, {"Ankhena"})["Ankhena"])
+
+    def test_snapshot_roundtrip_without_tex_or_legacy_catalog(self):
+        edge = get_preset("edge")
+        edge_overrides = overrides_for("edge")
+        with TemporaryDirectory() as directory, patch.object(sim_presets, "SNAPSHOT_DIR", Path(directory)):
+            self.assertNotIn("v12", list_presets())
+            path = sim_presets.save_snapshot("v12", "Official release")
+            self.assertIn("v12", list_presets())
+            snapshot = json.loads(path.read_text())
+            self.assertEqual(snapshot["source"]["tex_sha256"], hashlib.sha256(RULES_PATH.read_bytes()).hexdigest())
+            for name in ("edge", "v11", "v012", "../v12"):
+                with self.assertRaises(ValueError):
+                    sim_presets.save_snapshot(name)
+            with self.assertRaises(FileExistsError):
+                sim_presets.save_snapshot("v12", "Do not overwrite")
+            with patch.object(sim_presets, "RULES_PATH", Path(directory) / "absent.tex"), \
+                    patch.object(sim_presets, "_legacy_presets", side_effect=AssertionError("legacy catalog used")):
+                saved = get_preset("v12")
+                self.assertEqual(saved.summary, "Official release")
+                self.assertEqual(saved.decks, edge.decks)
+                self.assertEqual(saved.names, edge.names)
+                self.assertEqual(saved.rule_flags, edge.rule_flags)
+                self.assertEqual({name: vars(card) for name, card in saved.cards.items()},
+                                 {name: vars(card) for name, card in edge.cards.items()})
+                self.assertEqual(card_pools(saved, {"Arcadia"}), card_pools(edge, {"Arcadia"}))
+                self.assertEqual(overrides_for("v12"), edge_overrides)
+                # A later registry edit must not change the archived card.
+                catalog = sim_presets._rust_catalog()
+                goblin = catalog["Greedy Goblin"]
+                goblin["attack"] += 1
+                goblin["keywords"] ^= 1 << sim_presets.RUST_KEYWORDS.index("Haste")
+                with patch.object(sim_presets, "_rust_catalog", return_value=catalog):
+                    self.assertEqual(overrides_for("v12")["Greedy Goblin"], {
+                        "attack": saved.cards["Greedy Goblin"].attack,
+                        "kw_remove": ["Haste"],
+                    })
+
+    def test_v11_archived_overrides_and_canonical_edge(self):
+        self.assertEqual(overrides_for("edge"), {})
         self.assertEqual(overrides_for("v11"), {
             "Mana Shield Token": {"vitality": 3},
             "Repress": {"gray_cost": 0},

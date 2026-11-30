@@ -318,12 +318,14 @@ fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
         row.set_item("attack", d.attack)?;
         row.set_item("vitality", d.vitality)?;
         row.set_item("durability", d.durability)?;
+        row.set_item("card_type", d.card_type)?;
         row.set_item("spell_subtype", subtype_str(d.spell_subtype))?;
         row.set_item("node_duration", d.node_duration)?;
         row.set_item("slumber_on_bloom", d.slumber_on_bloom)?;
         row.set_item("is_slumber_card", d.is_slumber_card)?;
         row.set_item("immune_exile_obliterate", d.immune_exile_obliterate)?;
         row.set_item("is_token", d.is_token)?;
+        row.set_item("is_dragon", d.is_dragon)?;
         row.set_item("keywords", d.keywords.0)?;
         list.append(row)?;
     }
