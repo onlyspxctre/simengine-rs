@@ -1,0 +1,522 @@
+{
+  "preset": "v12",
+  "seed": 11000000,
+  "search_seconds": 60.011,
+  "rounds": [
+    {
+      "round": 1,
+      "changes": {
+        "Midrange Ankhena": {
+          "cut": "The Godrays",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 6.6731770833333375,
+            "Heuristic": 8.49609374999999
+          }
+        },
+        "Enrage Legion": {
+          "cut": "Kingslayer",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 3.548177083333337,
+            "Heuristic": 2.083333333333337
+          }
+        },
+        "Control Ankhena": {
+          "cut": "The Godrays",
+          "add": "Displaced Warrior",
+          "gain_pp": {
+            "Linear": 7.32421875,
+            "Heuristic": 7.8776041666666625
+          }
+        },
+        "Control Arcadia": {
+          "cut": "Lightning",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 9.47265625,
+            "Heuristic": 6.608072916666674
+          }
+        },
+        "Aggro Legion": {
+          "cut": "Kingslayer",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 5.2083333333333375,
+            "Heuristic": 2.311197916666663
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "changes": {
+        "Midrange Ankhena": {
+          "cut": "The Godrays",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 7.080078125,
+            "Heuristic": 7.714843750000011
+          }
+        },
+        "Enrage Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 4.703776041666674,
+            "Heuristic": 4.036458333333331
+          }
+        },
+        "Control Ankhena": {
+          "cut": "Dustbound Scavenger",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 8.870442708333332,
+            "Heuristic": 5.110677083333331
+          }
+        },
+        "Control Arcadia": {
+          "cut": "Lightning",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 8.870442708333337,
+            "Heuristic": 8.105468749999995
+          }
+        },
+        "Aggro Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 4.8665364583333375,
+            "Heuristic": 2.750651041666663
+          }
+        }
+      }
+    },
+    {
+      "round": 3,
+      "changes": {
+        "Midrange Ankhena": {
+          "cut": "The Godrays",
+          "add": "Junk Golem",
+          "gain_pp": {
+            "Linear": 3.862847222222221,
+            "Heuristic": 7.139756944444442
+          }
+        },
+        "Enrage Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Greedy Goblin",
+          "gain_pp": {
+            "Linear": 3.645833333333337,
+            "Heuristic": 4.752604166666674
+          }
+        },
+        "Control Ankhena": {
+          "cut": "The Godrays",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 7.7799479166666625,
+            "Heuristic": 7.823350694444442
+          }
+        },
+        "Control Arcadia": {
+          "cut": "Alpha Defender",
+          "add": "Ogre of the Acre",
+          "gain_pp": {
+            "Linear": 6.488715277777779,
+            "Heuristic": 0.347222222222221
+          }
+        },
+        "Aggro Legion": {
+          "cut": "Kingslayer",
+          "add": "Rockfaced Troll",
+          "gain_pp": {
+            "Linear": 2.647569444444442,
+            "Heuristic": 5.653211805555558
+          }
+        }
+      }
+    }
+  ],
+  "colors": {
+    "Midrange Ankhena": "Ankhena",
+    "Enrage Legion": "Legion",
+    "Control Ankhena": "Ankhena",
+    "Control Arcadia": "Arcadia",
+    "Aggro Legion": "Legion"
+  },
+  "shipped": {
+    "Midrange Ankhena": {
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 3,
+      "Eclipse the Sun": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Sentinel of Ritual": 3,
+      "Shifting Entropy": 2,
+      "Slumbering Dragon": 3,
+      "The Godrays": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 3
+    },
+    "Enrage Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 3,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 2,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 3
+    },
+    "Control Ankhena": {
+      "Destroyer of Timelines": 3,
+      "Displaced Warrior": 2,
+      "Dustbound Scavenger": 3,
+      "Embalmed Corpse": 3,
+      "Entropic Reversal": 2,
+      "Eternal Slumber": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Shifting Entropy": 2,
+      "The Godrays": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 2
+    },
+    "Control Arcadia": {
+      "Alpha Defender": 3,
+      "Ancient Prophecy": 3,
+      "Banish": 3,
+      "Beta Defender": 3,
+      "Clairvoyant Mage": 3,
+      "Flash of Knowledge": 3,
+      "Lightning": 2,
+      "Mana Shield": 3,
+      "Mana Slice": 3,
+      "Meteor Shower": 3,
+      "Null Golem": 3,
+      "Omega Defender": 3,
+      "Repress": 2,
+      "Retrospection": 1,
+      "Scholar of Arcadia": 2
+    },
+    "Aggro Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 3,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 2
+    }
+  },
+  "optimized": {
+    "Midrange Ankhena": {
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 3,
+      "Eclipse the Sun": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Junk Golem": 1,
+      "Rockfaced Troll": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Sentinel of Ritual": 3,
+      "Shifting Entropy": 2,
+      "Slumbering Dragon": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 3
+    },
+    "Enrage Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 1,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 2,
+      "Minotaur": 3,
+      "Rockfaced Troll": 2,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 3
+    },
+    "Control Ankhena": {
+      "Destroyer of Timelines": 3,
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 2,
+      "Embalmed Corpse": 3,
+      "Entropic Reversal": 2,
+      "Eternal Slumber": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Rockfaced Troll": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Shifting Entropy": 2,
+      "The Godrays": 1,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 2
+    },
+    "Control Arcadia": {
+      "Alpha Defender": 2,
+      "Ancient Prophecy": 3,
+      "Banish": 3,
+      "Beta Defender": 3,
+      "Clairvoyant Mage": 3,
+      "Flash of Knowledge": 3,
+      "Mana Shield": 3,
+      "Mana Slice": 3,
+      "Meteor Shower": 3,
+      "Null Golem": 3,
+      "Ogre of the Acre": 1,
+      "Omega Defender": 3,
+      "Repress": 2,
+      "Retrospection": 1,
+      "Rockfaced Troll": 2,
+      "Scholar of Arcadia": 2
+    },
+    "Aggro Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 2,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 1,
+      "Minotaur": 3,
+      "Rockfaced Troll": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 2
+    }
+  },
+  "holdouts": {
+    "Rust Linear": {
+      "games_per_pair": 4000,
+      "shipped_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 2091,
+          "Control Ankhena": 2612,
+          "Control Arcadia": 1660,
+          "Aggro Legion": 2173
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 1909,
+          "Control Ankhena": 2249,
+          "Control Arcadia": 2614,
+          "Aggro Legion": 1979
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 1388,
+          "Enrage Legion": 1751,
+          "Control Arcadia": 1268,
+          "Aggro Legion": 1846
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 2340,
+          "Enrage Legion": 1386,
+          "Control Ankhena": 2732,
+          "Aggro Legion": 1455
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 1827,
+          "Enrage Legion": 2021,
+          "Control Ankhena": 2154,
+          "Control Arcadia": 2545
+        }
+      },
+      "optimized_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 2811,
+          "Control Ankhena": 3266,
+          "Control Arcadia": 2172,
+          "Aggro Legion": 2879
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 2773,
+          "Control Ankhena": 2799,
+          "Control Arcadia": 2893,
+          "Aggro Legion": 2154
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 2392,
+          "Enrage Legion": 2566,
+          "Control Arcadia": 1796,
+          "Aggro Legion": 2672
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 3433,
+          "Enrage Legion": 2613,
+          "Control Ankhena": 3345,
+          "Aggro Legion": 2672
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 2827,
+          "Enrage Legion": 2175,
+          "Control Ankhena": 2693,
+          "Control Arcadia": 2676
+        }
+      },
+      "optimized_vs_optimized": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 1998,
+          "Control Ankhena": 2476,
+          "Control Arcadia": 846,
+          "Aggro Legion": 1983
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 2002,
+          "Control Ankhena": 2023,
+          "Control Arcadia": 1613,
+          "Aggro Legion": 2019
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 1524,
+          "Enrage Legion": 1977,
+          "Control Arcadia": 972,
+          "Aggro Legion": 2076
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 3154,
+          "Enrage Legion": 2387,
+          "Control Ankhena": 3028,
+          "Aggro Legion": 2574
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 2017,
+          "Enrage Legion": 1981,
+          "Control Ankhena": 1924,
+          "Control Arcadia": 1426
+        }
+      }
+    },
+    "Rust Heuristic": {
+      "games_per_pair": 4000,
+      "shipped_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 2263,
+          "Control Ankhena": 2816,
+          "Control Arcadia": 2829,
+          "Aggro Legion": 2157
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 1737,
+          "Control Ankhena": 2258,
+          "Control Arcadia": 1940,
+          "Aggro Legion": 1935
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 1184,
+          "Enrage Legion": 1742,
+          "Control Arcadia": 1830,
+          "Aggro Legion": 1764
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 1171,
+          "Enrage Legion": 2060,
+          "Control Ankhena": 2170,
+          "Aggro Legion": 1964
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 1843,
+          "Enrage Legion": 2065,
+          "Control Ankhena": 2236,
+          "Control Arcadia": 2036
+        }
+      },
+      "optimized_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 3104,
+          "Control Ankhena": 3607,
+          "Control Arcadia": 3525,
+          "Aggro Legion": 3102
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 2137,
+          "Control Ankhena": 2629,
+          "Control Arcadia": 2483,
+          "Aggro Legion": 2158
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 2263,
+          "Enrage Legion": 2564,
+          "Control Arcadia": 2403,
+          "Aggro Legion": 2539
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 2124,
+          "Enrage Legion": 2226,
+          "Control Ankhena": 3010,
+          "Aggro Legion": 2190
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 2379,
+          "Enrage Legion": 2027,
+          "Control Ankhena": 2768,
+          "Control Arcadia": 2681
+        }
+      },
+      "optimized_vs_optimized": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 2842,
+          "Control Ankhena": 2901,
+          "Control Arcadia": 2977,
+          "Aggro Legion": 2624
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 1158,
+          "Control Ankhena": 1832,
+          "Control Arcadia": 2266,
+          "Aggro Legion": 2174
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 1099,
+          "Enrage Legion": 2168,
+          "Control Arcadia": 1534,
+          "Aggro Legion": 2028
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 1023,
+          "Enrage Legion": 1734,
+          "Control Ankhena": 2466,
+          "Aggro Legion": 1466
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 1376,
+          "Enrage Legion": 1826,
+          "Control Ankhena": 1972,
+          "Control Arcadia": 2534
+        }
+      }
+    }
+  }
+}
