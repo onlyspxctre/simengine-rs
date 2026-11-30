@@ -1219,21 +1219,27 @@ fn hero_attack_patron(
     let blk_dmg = gs.find_patron(target_uid).map(|(p, i)| gs.players[p].board[i].current_attack(gs)).unwrap_or(0);
     if w_fs {
         combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false, a0, a1);
+        // Sand Spear procs Slumber(2) immediately on strike, before retaliation.
+        if is_sand_spear {
+            let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
+            if alive {
+                gs.grant_slumber(def, target_uid, 2);
+            }
+        }
         let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
         if alive && gs.winner.is_none() {
             gs.apply_hero_damage(atk, blk_dmg);
         }
     } else {
         combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false, a0, a1);
+        if is_sand_spear {
+            let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
+            if alive {
+                gs.grant_slumber(def, target_uid, 2);
+            }
+        }
         if gs.winner.is_none() {
             gs.apply_hero_damage(atk, blk_dmg);
-        }
-    }
-    // Sand Spear post-attack Slumber(2).
-    if is_sand_spear {
-        let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
-        if alive {
-            gs.grant_slumber(def, target_uid, 2);
         }
     }
     // Durability.
@@ -1533,6 +1539,15 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
             if atk_fs {
                 // First strike: attacker hits first.
                 combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
+                if is_hero && gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
+                    let alive = gs
+                        .find_patron(b_uid)
+                        .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
+                        .unwrap_or(false);
+                    if alive {
+                        gs.grant_slumber(def, b_uid, 2);
+                    }
+                }
                 let blocker_alive = gs
                     .find_patron(b_uid)
                     .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
@@ -1552,6 +1567,15 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
                 if is_hero {
                     // hero attacker: blocker takes damage, hero takes retaliation
                     combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
+                    if gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
+                        let alive = gs
+                            .find_patron(b_uid)
+                            .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
+                            .unwrap_or(false);
+                        if alive {
+                            gs.grant_slumber(def, b_uid, 2);
+                        }
+                    }
                     if gs.winner.is_none() {
                         gs.apply_hero_damage(atk, blk_dmg);
                     }
@@ -1578,13 +1602,6 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
                     }
                     let _ = (atk_vit, exc_atk_hero);
                     gs.check_deaths();
-                }
-            }
-            // Sand Spear post-attack Slumber(2) on the blocker.
-            if is_hero && gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
-                let alive = gs.find_patron(b_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
-                if alive {
-                    gs.grant_slumber(def, b_uid, 2);
                 }
             }
         }

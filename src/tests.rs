@@ -606,8 +606,8 @@ mod rules {
     fn spear_and_omega(omega_vitality: i32) -> (GameState, u32) {
         let mut gs = dummy();
         gs.players[0].vitality = 4;
-        let spear = give(&mut gs, 0, "Sand Spear");
-        play(&mut gs, 0, spear, 0);
+        let ks = give(&mut gs, 0, "Kingslayer");
+        play(&mut gs, 0, ks, 0);
         let omega = place(&mut gs, 1, "Omega Defender", 0, omega_vitality, 0, false);
         for _ in 0..6 {
             let uid = gs.new_uid();
@@ -619,9 +619,8 @@ mod rules {
     #[test]
     fn agents_pass_instead_of_dying_to_omega_retaliation() {
         use crate::{engine::apply_action_eval, linear_agent::LinearPolicy};
-        let (gs, omega) = spear_and_omega(8);
+        let (gs, _omega) = spear_and_omega(8);
         let actions = legal_actions(&gs, 0);
-        assert!(actions.contains(&Action::HeroAttackPatron { target_uid: omega }));
         assert!(actions.contains(&Action::Attack { attacker_set: 0 }));
         for &action in actions.iter().skip(1) {
             let mut sim = gs.clone();
@@ -634,6 +633,26 @@ mod rules {
         // The fitted weights used to reward putting the still-living Omega
         // to sleep, even though it had already killed the attacker.
         assert_eq!(actions[LinearPolicy::default().choose_action(&gs, 0, &actions)], Action::Pass);
+    }
+
+    #[test]
+    fn sand_spear_slumbers_before_retaliation() {
+        let mut gs = dummy();
+        gs.players[0].vitality = 4;
+        let spear = give(&mut gs, 0, "Sand Spear");
+        play(&mut gs, 0, spear, 0);
+        let omega = place(&mut gs, 1, "Omega Defender", 0, 8, 0, false);
+        for _ in 0..6 {
+            let uid = gs.new_uid();
+            gs.move_to_graveyard(1, CardInst { uid, id: id("Flurry"), owner: 1, wither_penalty: 0 });
+        }
+        let mut sim = gs.clone();
+        crate::engine::apply_action_eval(&mut sim, 0, Action::HeroAttackPatron { target_uid: omega });
+        assert_eq!(sim.winner, None);
+        assert_eq!(sim.players[0].vitality, 4);
+        let (_, idx) = sim.find_patron(omega).unwrap();
+        assert_eq!(sim.players[1].board[idx].vitality, 6);
+        assert_eq!(sim.players[1].board[idx].slumber_counters, 2);
     }
 
     #[test]

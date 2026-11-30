@@ -1980,20 +1980,7 @@ fn attack_value(gs: &GameState, pidx: usize) -> f32 {
                                     && (b.current_attack(gs) - h).max(0) <= 4
                             }))
                 }
-                "Sand Spear" => {
-                    let margin = if is_control_ankhena(p) { 10 } else { 4 };
-                    let vind_targets: Vec<&Patron> = p_opp
-                        .board
-                        .iter()
-                        .filter(|pt| pt.can_be_forced_to_block())
-                        .collect();
-                    vind_targets.is_empty()
-                        || vind_targets.iter().any(|pt| {
-                            let retal = (pt.current_attack(gs) - h).max(0);
-                            pt.vitality <= (w.attack - h).max(0)
-                                || (retal <= p.vitality - margin && retal <= 4)
-                        })
-                }
+                "Sand Spear" => true,
                 _ => true,
             };
             if safe {
@@ -2033,6 +2020,9 @@ fn hero_attack_patron_value(gs: &GameState, pidx: usize, target_uid: u32) -> f32
     let clean_fs_kill = w.has_keyword(Keywords::FIRST_STRIKE) && pt.vitality <= w_eff;
     if clean_fs_kill {
         return patron_threat(gs, pt) + 4.0;
+    }
+    if w.name() == "Sand Spear" && w.has_keyword(Keywords::FIRST_STRIKE) {
+        return patron_threat(gs, pt) + 3.5;
     }
     let retal = (pt.current_attack(gs) - h).max(0);
     let margin = if is_control_ankhena(p) { 10 } else { 4 };
