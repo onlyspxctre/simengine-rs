@@ -9,12 +9,12 @@
 //!     `candidates[:top_k]` on a score-sorted list AND avoids wasted playouts.
 //!   - the heuristic's top candidate is the baseline; override only by margin.
 //!
-//! Same determinize + rollout-to-terminal core; this is purely a tuning/selection
-//! refinement for cheaper, Python-faithful behavior.
+//! Both rollout policies play to terminal; candidate selection uses the heuristic.
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
 use crate::engine::{apply_action_eval, play_out, play_out_after_pass};
+use crate::linear_agent::LinearPolicy;
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -37,48 +37,85 @@ impl Default for FastFlatMcPolicy {
 impl FastFlatMcPolicy {
     fn determinize(&self, gs: &mut GameState, root: usize, rng: &mut Rng) {
         let opp = 1 - root;
-        let tokens: Vec<_> = gs.players[opp].hand.iter().filter(|c| card_def(c.id).is_token).cloned().collect();
-        let nontok: Vec<_> = gs.players[opp].hand.iter().filter(|c| !card_def(c.id).is_token).cloned().collect();
-        gs.players[opp].main_deck.extend(nontok.iter().cloned());
-        let deck = &mut gs.players[opp].main_deck;
-        rng.shuffle(deck);
-        let redraw = nontok.len().min(gs.players[opp].main_deck.len());
-        let mut new_hand = tokens;
-        for _ in 0..redraw {
-            new_hand.push(gs.players[opp].main_deck.remove(0));
-        }
-        gs.players[opp].hand = new_hand;
-        let my_deck = &mut gs.players[root].main_deck;
-        rng.shuffle(my_deck);
+        let opp_hand = &mut gs.players[opp].hand;
+        let opp_deck = &mut gs.players[opp].main_deck;
+        let hand_len_before = opp_hand.len();
+        // Preserve the input to the shuffle and the front-of-deck draw order.
+        // Reordering either changes the hidden worlds for an existing seed.
+        opp_hand.retain(|c| {
+            if card_def(c.id).is_token {
+                true
+            } else {
+                opp_deck.push(c.clone());
+                false
+            }
+        });
+        let redraw = hand_len_before - opp_hand.len();
+        rng.shuffle(opp_deck);
+        opp_hand.extend(opp_deck.drain(..redraw));
+        rng.shuffle(&mut gs.players[root].main_deck);
     }
 
-    fn evaluate(&self, gs: &GameState, pidx: usize, action: Option<Action>, base_seed: u64) -> f32 {
-        let h = HeuristicPolicy;
-        let lin = crate::linear_agent::LinearPolicy::default();
+    fn build_worlds(&self, gs: &GameState, pidx: usize, base_seed: u64) -> Vec<GameState> {
         let mut rng = Rng::new(base_seed);
-        let mut wins = 0u32;
+        let mut worlds = Vec::with_capacity(self.rollouts as usize);
         for _ in 0..self.rollouts {
-            let mut sim = gs.clone();
-            self.determinize(&mut sim, pidx, &mut rng);
-            let winner = if let Some(act) = action {
-                apply_action_eval(&mut sim, pidx, act);
-                if let Some(w) = sim.winner {
-                    w
-                } else if self.linear_rollout {
-                    play_out(&mut sim, &lin, &lin)
-                } else {
-                    play_out(&mut sim, &h, &h)
-                }
-            } else if self.linear_rollout {
-                play_out_after_pass(&mut sim, pidx, &lin, &lin)
-            } else {
-                play_out_after_pass(&mut sim, pidx, &h, &h)
-            };
-            if winner == pidx {
-                wins += 1;
-            }
+            let mut w = gs.clone();
+            self.determinize(&mut w, pidx, &mut rng);
+            worlds.push(w);
         }
-        wins as f32 / self.rollouts as f32
+        worlds
+    }
+
+    #[inline]
+    fn rollout_value(
+        &self,
+        sim: &mut GameState,
+        pidx: usize,
+        action: Option<Action>,
+        h: &HeuristicPolicy,
+        lin: &LinearPolicy,
+    ) -> f32 {
+        let winner = if let Some(act) = action {
+            apply_action_eval(sim, pidx, act);
+            if let Some(w) = sim.winner {
+                w
+            } else if self.linear_rollout {
+                play_out(sim, lin, lin)
+            } else {
+                play_out(sim, h, h)
+            }
+        } else if self.linear_rollout {
+            play_out_after_pass(sim, pidx, lin, lin)
+        } else {
+            play_out_after_pass(sim, pidx, h, h)
+        };
+        if winner == pidx { 1.0 } else { 0.0 }
+    }
+
+    fn evaluate_worlds(
+        &self,
+        worlds: &[GameState],
+        pidx: usize,
+        action: Option<Action>,
+        cutoff: Option<f32>,
+    ) -> f32 {
+        let h = HeuristicPolicy;
+        let lin = LinearPolicy::default();
+        let total = worlds.len();
+        let total_f = total as f32;
+        let mut sum_v = 0.0f32;
+        for (w, world) in worlds.iter().enumerate() {
+            if let Some(thresh) = cutoff {
+                let max_possible = (sum_v + (total - w) as f32) / total_f;
+                if max_possible <= thresh {
+                    return -1.0;
+                }
+            }
+            let mut sim = world.clone();
+            sum_v += self.rollout_value(&mut sim, pidx, action, &h, &lin);
+        }
+        sum_v / total_f
     }
 
     fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
@@ -103,17 +140,25 @@ impl FastFlatMcPolicy {
             return 0;
         }
 
+        let worlds = self.build_worlds(gs, pidx, base_seed);
         let pass_i = actions.iter().position(|a| matches!(a, Action::Pass));
-        // If heuristic wants to Pass (all non-Pass moves <= 0.01), make Pass the baseline!
+
+        // If heuristic prefers Pass, make Pass the baseline.
         if scored[0].1 <= 0.01 {
             if let Some(pi) = pass_i {
                 let mut best_i = pi;
-                let mut best_wr = self.evaluate(gs, pidx, None, base_seed);
+                let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None);
+                if best_wr + self.margin >= 1.0 {
+                    return best_i;
+                }
                 for &(i, _) in &scored {
-                    let wr = self.evaluate(gs, pidx, Some(actions[i]), base_seed);
+                    let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin));
                     if wr > best_wr + self.margin {
                         best_wr = wr;
                         best_i = i;
+                        if best_wr + self.margin >= 1.0 {
+                            break;
+                        }
                     }
                 }
                 return best_i;
@@ -122,17 +167,23 @@ impl FastFlatMcPolicy {
 
         let top_i = scored[0].0;
         let mut best_i = top_i;
-        let mut best_wr = self.evaluate(gs, pidx, Some(actions[top_i]), base_seed);
+        let mut best_wr = self.evaluate_worlds(&worlds, pidx, Some(actions[top_i]), None);
+        if best_wr + self.margin >= 1.0 {
+            return best_i;
+        }
 
         for &(i, _) in scored.iter().skip(1) {
-            let wr = self.evaluate(gs, pidx, Some(actions[i]), base_seed);
+            let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin));
             if wr > best_wr + self.margin {
                 best_wr = wr;
                 best_i = i;
+                if best_wr + self.margin >= 1.0 {
+                    break;
+                }
             }
         }
         if let Some(pi) = pass_i {
-            let wr = self.evaluate(gs, pidx, None, base_seed);
+            let wr = self.evaluate_worlds(&worlds, pidx, None, Some(best_wr + self.margin));
             if wr > best_wr + self.margin {
                 best_i = pi;
             }
@@ -188,5 +239,48 @@ impl Policy for FastFlatMcPolicy {
     }
     fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
         crate::agents::heuristic_lightning_option(gs, pidx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::new_game;
+    use crate::registry::id_by_name;
+    use crate::state::{CardInst, Flags};
+
+    #[test]
+    fn cached_worlds_preserve_reference_shuffle_and_draw_order() {
+        let goblin = id_by_name("Greedy Goblin").unwrap();
+        let crystal = id_by_name("Prismatic Crystal").unwrap();
+        let mut gs = new_game(&[(goblin, 10)], Faction::Legion, &[(goblin, 10)], Faction::Arcadia, Flags::default(), 42);
+        for root in 0..=1 {
+            let opp = 1 - root;
+            gs.draw_card(opp);
+            let uid = gs.new_uid();
+            gs.players[opp].hand.push(CardInst { uid, id: crystal, owner: opp, wither_penalty: 0 });
+            gs.draw_card(opp);
+            gs.draw_card(opp);
+
+            let policy = FastFlatMcPolicy::default();
+            let mut rng = Rng::new(17);
+            let uids = |cards: &[CardInst]| cards.iter().map(|c| c.uid).collect::<Vec<_>>();
+            for world in policy.build_worlds(&gs, root, 17) {
+                let mut reference = gs.clone();
+                let mut hand: Vec<_> = gs.players[opp].hand.iter().filter(|c| c.id == crystal).cloned().collect();
+                let deck = &mut reference.players[opp].main_deck;
+                deck.extend(gs.players[opp].hand.iter().filter(|c| c.id != crystal).cloned());
+                let redraw = gs.players[opp].hand.len() - hand.len();
+                rng.shuffle(deck);
+                for _ in 0..redraw {
+                    hand.push(deck.remove(0));
+                }
+                rng.shuffle(&mut reference.players[root].main_deck);
+                assert_eq!(uids(&world.players[opp].hand), uids(&hand));
+                for seat in 0..=1 {
+                    assert_eq!(uids(&world.players[seat].main_deck), uids(&reference.players[seat].main_deck));
+                }
+            }
+        }
     }
 }
