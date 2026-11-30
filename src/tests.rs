@@ -526,6 +526,7 @@ mod rules {
         let mut gs = dummy();
         let guard = place(&mut gs, 1, "Null Golem", 3, 3, 0, false);
         let sleeping = place(&mut gs, 1, "Greedy Goblin", 2, 2, 2, false);
+        let normal = place(&mut gs, 1, "Greedy Goblin", 2, 2, 0, false);
         give(&mut gs, 0, "Mana Slice");
         for uid in [guard, sleeping] {
             let cast = Action::play_target(0, uid);
@@ -535,10 +536,18 @@ mod rules {
         assert_eq!(gs.players[0].sources_tapped, 0);
         let meteor = give(&mut gs, 0, "Meteor Shower");
         play(&mut gs, 0, meteor, 0);
-        assert!(gs.find_patron(guard).is_none());
-        assert_eq!(gs.players[1].board[0].uid, sleeping);
-        assert_eq!(gs.players[1].board[0].vitality, 2);
+        // Spellguard is immune to spell damage (including untargeted Meteor Shower / Flurry).
+        assert!(gs.find_patron(normal).is_none());
+        let (_, gi) = gs.find_patron(guard).unwrap();
+        assert_eq!(gs.players[1].board[gi].vitality, 3);
+        let (_, si) = gs.find_patron(sleeping).unwrap();
+        assert_eq!(gs.players[1].board[si].vitality, 2);
         assert_eq!(gs.players[1].vitality, 25);
+        let flurry = give(&mut gs, 0, "Flurry");
+        play(&mut gs, 0, flurry, 0);
+        let (_, gi2) = gs.find_patron(guard).unwrap();
+        assert_eq!(gs.players[1].board[gi2].vitality, 3);
+        assert_eq!(gs.players[1].vitality, 24);
     }
 
     #[test]

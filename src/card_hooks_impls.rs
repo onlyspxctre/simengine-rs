@@ -30,7 +30,7 @@ impl CardHooks for Flurry {
         for oidx in 0..2 {
             let n = gs.players[oidx].board.len();
             for i in 0..n {
-                if i < gs.players[oidx].board.len() {
+                if i < gs.players[oidx].board.len() && !gs.players[oidx].board[i].has_keyword(Keywords::SPELLGUARD) {
                     gs.apply_patron_damage_with(oidx, i, 1, false, a0, a1);
                 }
             }
@@ -516,7 +516,7 @@ impl CardHooks for MeteorShower {
         let dmg = gs.flags.meteor_shower_dmg;
         let n = gs.players[opp].board.len();
         for i in (0..n).rev() {
-            if i < gs.players[opp].board.len() {
+            if i < gs.players[opp].board.len() && !gs.players[opp].board[i].has_keyword(Keywords::SPELLGUARD) {
                 gs.apply_patron_damage_with(opp, i, dmg, true, a0, a1);
             }
         }
