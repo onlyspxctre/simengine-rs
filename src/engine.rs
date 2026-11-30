@@ -495,6 +495,19 @@ pub fn play_game_collecting(
 /// Finish a game already in progress (used by MCTS rollouts). The active player
 /// finishes their current action phase, then normal turns continue to the end.
 pub fn play_out(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
+    play_out_until(gs, a0, a1, MAX_TURNS).unwrap()
+}
+
+/// Finish a game after the active player explicitly chose `Action::Pass`
+/// (ends the current action phase immediately instead of letting the rollout
+/// policy play more actions this turn).
+pub fn play_out_after_pass(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) -> usize {
+    play_out_after_pass_until(gs, pidx, a0, a1, MAX_TURNS).unwrap()
+}
+
+/// Horizon-limited rollout from the current action phase; returns `Some(winner)`
+/// if the game ended or reached `MAX_TURNS`, or `None` at an earlier horizon.
+pub(crate) fn play_out_until(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy, turn_limit: i32) -> Option<usize> {
     if gs.winner.is_none() {
         let pidx = gs.active_player;
         action_phase(gs, pidx, a0, a1);
@@ -508,15 +521,22 @@ pub fn play_out(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
             }
         }
     }
-    continue_loop(gs, a0, a1, false);
-    finalize(gs);
-    gs.winner.unwrap()
+    continue_loop_until(gs, a0, a1, turn_limit.min(MAX_TURNS));
+    if gs.turn_number >= MAX_TURNS && gs.winner.is_none() {
+        finalize(gs);
+    }
+    gs.winner
 }
 
-/// Finish a game after the active player explicitly chose `Action::Pass`
-/// (ends the current action phase immediately instead of letting the rollout
-/// policy play more actions this turn).
-pub fn play_out_after_pass(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) -> usize {
+/// Horizon-limited rollout after `Action::Pass`; returns `Some(winner)` if the
+/// game ended or reached `MAX_TURNS`, or `None` at an earlier horizon.
+pub(crate) fn play_out_after_pass_until(
+    gs: &mut GameState,
+    pidx: usize,
+    a0: &dyn Policy,
+    a1: &dyn Policy,
+    turn_limit: i32,
+) -> Option<usize> {
     if gs.winner.is_none() {
         end_phase(gs, pidx, a0, a1);
         if gs.skip_opponent_turn_owner == Some(pidx) {
@@ -526,13 +546,20 @@ pub fn play_out_after_pass(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1:
             gs.active_player = 1 - pidx;
         }
     }
-    continue_loop(gs, a0, a1, false);
-    finalize(gs);
-    gs.winner.unwrap()
+    continue_loop_until(gs, a0, a1, turn_limit.min(MAX_TURNS));
+    if gs.turn_number >= MAX_TURNS && gs.winner.is_none() {
+        finalize(gs);
+    }
+    gs.winner
 }
 
+#[inline]
 fn continue_loop(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy, _fresh: bool) {
-    while gs.winner.is_none() && gs.turn_number < MAX_TURNS {
+    continue_loop_until(gs, a0, a1, MAX_TURNS);
+}
+
+fn continue_loop_until(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy, turn_limit: i32) {
+    while gs.winner.is_none() && gs.turn_number < turn_limit {
         gs.turn_number += 1;
         let pidx = gs.active_player;
         draw_phase(gs, pidx, a0, a1);

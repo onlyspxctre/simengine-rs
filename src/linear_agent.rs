@@ -87,7 +87,7 @@ pub fn extract_features(gs: &GameState, pidx: usize) -> [f32; 21] {
     ]
 }
 
-fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
+pub(crate) fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
     extract_features(gs, pidx)
         .iter()
         .zip(w.iter())

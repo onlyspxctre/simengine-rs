@@ -9,15 +9,29 @@
 //!     `candidates[:top_k]` on a score-sorted list AND avoids wasted playouts.
 //!   - the heuristic's top candidate is the baseline; override only by margin.
 //!
-//! Both rollout policies play to terminal; candidate selection uses the heuristic.
+//! The default agent rolls out to terminal. The Linear variant ranks candidates
+//! with Linear and scores unfinished six-turn playouts with its evaluator.
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
-use crate::engine::{apply_action_eval, play_out, play_out_after_pass};
-use crate::linear_agent::LinearPolicy;
+use crate::engine::{apply_action_eval, play_out, play_out_after_pass, play_out_after_pass_until, play_out_until, MAX_TURNS};
+use crate::linear_agent::{score_with, LinearPolicy};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
+
+/// Horizon (in turns from root) for Linear-leaf rollouts in `FastFlatMC-lin`.
+const LINEAR_ROLLOUT_HORIZON: i32 = 6;
+
+#[inline]
+fn sigmoid(z: f32) -> f32 {
+    if z >= 0.0 {
+        1.0 / (1.0 + (-z).exp())
+    } else {
+        let e = z.exp();
+        e / (1.0 + e)
+    }
+}
 
 pub struct FastFlatMcPolicy {
     pub rollouts: u32,
@@ -76,21 +90,37 @@ impl FastFlatMcPolicy {
         h: &HeuristicPolicy,
         lin: &LinearPolicy,
     ) -> f32 {
-        let winner = if let Some(act) = action {
-            apply_action_eval(sim, pidx, act);
-            if let Some(w) = sim.winner {
-                w
-            } else if self.linear_rollout {
-                play_out(sim, lin, lin)
+        if self.linear_rollout {
+            let limit = (sim.turn_number + LINEAR_ROLLOUT_HORIZON).min(MAX_TURNS);
+            let winner = if let Some(act) = action {
+                apply_action_eval(sim, pidx, act);
+                if let Some(w) = sim.winner {
+                    Some(w)
+                } else {
+                    play_out_until(sim, lin, lin, limit)
+                }
             } else {
-                play_out(sim, h, h)
+                play_out_after_pass_until(sim, pidx, lin, lin, limit)
+            };
+            match winner {
+                Some(w) => if w == pidx { 1.0 } else { 0.0 },
+                // Squash the position score onto the same scale as a win/loss;
+                // this is a leaf value, not a calibrated win probability.
+                None => sigmoid(score_with(&lin.weights, sim, pidx)),
             }
-        } else if self.linear_rollout {
-            play_out_after_pass(sim, pidx, lin, lin)
         } else {
-            play_out_after_pass(sim, pidx, h, h)
-        };
-        if winner == pidx { 1.0 } else { 0.0 }
+            let winner = if let Some(act) = action {
+                apply_action_eval(sim, pidx, act);
+                if let Some(w) = sim.winner {
+                    w
+                } else {
+                    play_out(sim, h, h)
+                }
+            } else {
+                play_out_after_pass(sim, pidx, h, h)
+            };
+            if winner == pidx { 1.0 } else { 0.0 }
+        }
     }
 
     fn evaluate_worlds(
@@ -107,8 +137,15 @@ impl FastFlatMcPolicy {
         let mut sum_v = 0.0f32;
         for (w, world) in worlds.iter().enumerate() {
             if let Some(thresh) = cutoff {
-                let max_possible = (sum_v + (total - w) as f32) / total_f;
-                if max_possible <= thresh {
+                let remaining = total - w;
+                let max_sum = if self.linear_rollout {
+                    // Fractional leaves must use the same rounding as the actual
+                    // sequential sum to give a strict upper bound.
+                    (0..remaining).fold(sum_v, |acc, _| acc + 1.0)
+                } else {
+                    sum_v + remaining as f32
+                };
+                if max_sum / total_f <= thresh {
                     return -1.0;
                 }
             }
@@ -127,11 +164,31 @@ impl FastFlatMcPolicy {
             ^ ((pidx as u64) << 16)
             ^ (gs.players[pidx].available_total_mana() as u64).wrapping_mul(0x517C_C1B7);
 
+        let lin = LinearPolicy::default();
+        let base_score = if self.linear_rollout {
+            score_with(&lin.weights, gs, pidx)
+        } else {
+            0.01
+        };
+
         let mut scored: Vec<(usize, f32)> = actions
             .iter()
             .enumerate()
             .filter(|(_, a)| !matches!(a, Action::Pass))
-            .map(|(i, a)| (i, action_value(gs, pidx, a)))
+            .map(|(i, a)| {
+                let v = if self.linear_rollout {
+                    let mut sim = gs.clone();
+                    apply_action_eval(&mut sim, pidx, *a);
+                    match sim.winner {
+                        Some(w) if w == pidx => f32::INFINITY,
+                        Some(_) => f32::NEG_INFINITY,
+                        None => score_with(&lin.weights, &sim, pidx),
+                    }
+                } else {
+                    action_value(gs, pidx, a)
+                };
+                (i, v)
+            })
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(self.top_k.max(1));
@@ -143,8 +200,8 @@ impl FastFlatMcPolicy {
         let worlds = self.build_worlds(gs, pidx, base_seed);
         let pass_i = actions.iter().position(|a| matches!(a, Action::Pass));
 
-        // If heuristic prefers Pass, make Pass the baseline.
-        if scored[0].1 <= 0.01 {
+        // If baseline policy prefers Pass, make Pass the baseline.
+        if scored[0].1 <= base_score {
             if let Some(pi) = pass_i {
                 let mut best_i = pi;
                 let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None);
@@ -281,6 +338,23 @@ mod tests {
                     assert_eq!(uids(&world.players[seat].main_deck), uids(&reference.players[seat].main_deck));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn linear_rollout_scores_a_live_horizon_and_keeps_terminal_results_exact() {
+        let goblin = id_by_name("Greedy Goblin").unwrap();
+        let mut gs = new_game(&[(goblin, 20)], Faction::Legion, &[(goblin, 20)], Faction::Arcadia, Flags::default(), 42);
+        let policy = FastFlatMcPolicy { linear_rollout: true, ..Default::default() };
+        let lin = LinearPolicy::default();
+        let value = policy.rollout_value(&mut gs, 0, None, &HeuristicPolicy, &lin);
+        assert_eq!(gs.turn_number, LINEAR_ROLLOUT_HORIZON);
+        assert_eq!(gs.winner, None);
+        assert_eq!(value, sigmoid(score_with(&lin.weights, &gs, 0)));
+        for winner in 0..=1 {
+            gs.winner = Some(winner);
+            let expected = if winner == 0 { 1.0 } else { 0.0 };
+            assert_eq!(policy.rollout_value(&mut gs, 0, None, &HeuristicPolicy, &lin), expected);
         }
     }
 }
