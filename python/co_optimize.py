@@ -22,7 +22,8 @@ import time
 import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
-JUDGES = (1, 0)  # Linear first, Heuristic second
+JUDGES = (1, 0)  # Linear (80%) and Heuristic (20%)
+JUDGE_WEIGHTS = {1: 0.8, 0: 0.2, "Linear": 0.8, "Heuristic": 0.2}
 FASTFLATMC_LIN = 5
 MAX_FAST_HOLDOUT_GAMES = 500
 AGENT_NAMES = {1: "Linear", 0: "Heuristic", FASTFLATMC_LIN: "FastFlatMC-lin"}
@@ -133,7 +134,10 @@ def rates(judge, name, cards, field, agents, n, seed):
 
 
 def average(scores):
-    return sum(scores.values()) / len(scores)
+    if len(scores) == 1:
+        return next(iter(scores.values()))
+    total_w = sum(JUDGE_WEIGHTS[k] for k in scores)
+    return sum(v * JUDGE_WEIGHTS[k] for k, v in scores.items()) / total_w
 
 
 def search(judge, shipped, colors, pools, seconds, max_rounds, seed):
