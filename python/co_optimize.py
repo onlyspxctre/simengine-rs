@@ -331,6 +331,32 @@ def added_card_ablations(ref, shipped, optimized, agent, n, seed, *, only=None):
     return rows
 
 
+def all_card_ablations(ref, shipped, optimized, agent, n, seed, *, only=None):
+    rows = []
+    for idx, (name, opt_deck) in enumerate(optimized.items()):
+        ship_deck = shipped[name]
+        for jdx, card in enumerate(sorted(opt_deck)):
+            if only is not None and (name, card) not in only:
+                continue
+            replacements = _ablation_replacements(opt_deck, ship_deck, card, 1)
+            if len(replacements) != 1:
+                continue
+            without = swap_cards(opt_deck, [card], replacements)
+            wins = ref.wins(name, opt_deck, name, without, agent, n, seed + idx * 100 + jdx)
+            edge_pp = 100 * (wins / n - 0.5)
+            rows.append({
+                "deck": name,
+                "card": card,
+                "copies": opt_deck[card],
+                "replaced_with": replacements,
+                "edge_pp": round(edge_pp, 2),
+                "per_copy_pp": round(edge_pp, 2),
+                "outlier": edge_pp >= OUTLIER_PER_COPY_PP,
+            })
+    rows.sort(key=lambda r: r["edge_pp"], reverse=True)
+    return rows
+
+
 def _neutral_cut_slot(cards, neutral):
     for preferred in ("Greedy Goblin", "Chromatic Golem"):
         if preferred != neutral and cards.get(preferred, 0) >= 1:
@@ -369,13 +395,24 @@ def neutral_insertion_sweep(ref, neutrals, optimized, agent, n, seed, *, only=No
 
 def show_card_audit(label, audit):
     print(f"\n{label} card audit ({audit['games_per_check']:,} games/check)")
-    if audit["added_card_ablations"]:
+    if audit.get("added_card_ablations"):
         print("  Added-card ablations (optimized vs replaced with baseline):")
         for row in audit["added_card_ablations"]:
             tag = " [OUTLIER]" if row["outlier"] else ""
             repl = ", ".join(row["replaced_with"])
             print(f"    {row['deck']:<18} +{row['added_copies']}x {row['card']:<22} "
                   f"vs [{repl}]: {row['edge_pp']:+5.1f}pp ({row['per_copy_pp']:+5.1f}pp/copy){tag}")
+    if audit.get("all_card_ablations"):
+        print("  Full-deck 1-copy leave-one-out ablations (top 15 + all outliers):")
+        shown = 0
+        for row in audit["all_card_ablations"]:
+            if shown >= 15 and not row["outlier"]:
+                continue
+            tag = " [OUTLIER]" if row["outlier"] else ""
+            repl = ", ".join(row["replaced_with"])
+            print(f"    {row['deck']:<18} {row['copies']}x {row['card']:<24} "
+                  f"vs [{repl}]: {row['edge_pp']:+5.1f}pp{tag}")
+            shown += 1
     if audit["neutral_insertion_sweep"]:
         print("  Cross-archetype Neutral insertion (+1 copy mirror delta):")
         for row in audit["neutral_insertion_sweep"]:
@@ -396,6 +433,8 @@ def main():
                     metavar="CAP", help="optional FastFlatMC-lin holdout cap across all games (default cap: 500 when enabled)")
     ap.add_argument("--audit-games", type=int, default=1000,
                     help="games per check for added-card ablation & Neutral sweep under Linear (0 to skip)")
+    ap.add_argument("--audit-all-cards", action="store_true",
+                    help="audit 1 copy of every card in each optimized deck instead of only newly added cards")
     ap.add_argument("--audit-ffmclin", type=int, default=0,
                     help="optional FastFlatMC-lin games per check on flagged card-audit outliers")
     ap.add_argument("--output", type=Path)
@@ -443,21 +482,23 @@ def main():
             and all(name in pools[c] for c in pools)
         )
         audit_seed = base_seed + 3 * BLOCK
+        ablation_key = "all_card_ablations" if args.audit_all_cards else "added_card_ablations"
+        ablation_fn = all_card_ablations if args.audit_all_cards else added_card_ablations
         lin_audit = {
             "games_per_check": args.audit_games,
-            "added_card_ablations": added_card_ablations(judge, shipped, optimized, 1, args.audit_games, audit_seed),
+            ablation_key: ablation_fn(judge, shipped, optimized, 1, args.audit_games, audit_seed),
             "neutral_insertion_sweep": neutral_insertion_sweep(judge, neutrals, optimized, 1, args.audit_games, audit_seed + BLOCK),
         }
         show_card_audit("Rust Linear", lin_audit)
         report["card_audit"] = {"Rust Linear": lin_audit}
         if args.audit_ffmclin:
-            flagged_added = {(r["deck"], r["card"]) for r in lin_audit["added_card_ablations"] if r["outlier"]}
+            flagged_added = {(r["deck"], r["card"]) for r in lin_audit[ablation_key] if r["outlier"]}
             flagged_neutrals = {r["card"] for r in lin_audit["neutral_insertion_sweep"] if r["outlier"]}
             if flagged_added or flagged_neutrals:
                 print(f"\nConfirming flagged outliers with FastFlatMC-lin ({args.audit_ffmclin} games/check)...", flush=True)
                 ff_audit = {
                     "games_per_check": args.audit_ffmclin,
-                    "added_card_ablations": added_card_ablations(
+                    ablation_key: ablation_fn(
                         judge, shipped, optimized, FASTFLATMC_LIN, args.audit_ffmclin, audit_seed + 2 * BLOCK, only=flagged_added),
                     "neutral_insertion_sweep": neutral_insertion_sweep(
                         judge, neutrals, optimized, FASTFLATMC_LIN, args.audit_ffmclin, audit_seed + 3 * BLOCK, only=flagged_neutrals),

@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 import sim_presets
 from co_optimize import (FASTFLATMC_LIN, JUDGES, Referee, added_card_ablations,
-                         card_pools, check_deck, fast_holdout, fast_holdout_budget,
-                         holdouts, neutral_insertion_sweep, opponents, swaps)
+                         all_card_ablations, card_pools, check_deck, fast_holdout,
+                         fast_holdout_budget, holdouts, neutral_insertion_sweep,
+                         opponents, swaps)
 from sim_presets import CURRENT_VERSION, RULES_PATH, get_preset, list_presets, overrides_for, printed_card_names
 
 
@@ -171,6 +172,11 @@ class CoOptimizeTests(unittest.TestCase):
         self.assertEqual(ablations[0]["card"], "Broken Golem")
         self.assertEqual(ablations[0]["edge_pp"], 50.0)
         self.assertTrue(ablations[0]["outlier"])
+
+        full_ablations = all_card_ablations(ref, shipped, optimized, 1, 10, 0)
+        by_deck_card = {(row["deck"], row["card"]): row for row in full_ablations}
+        self.assertTrue(by_deck_card[("a", "Broken Golem")]["outlier"])
+        self.assertEqual(by_deck_card[("a", "Broken Golem")]["edge_pp"], 50.0)
 
         sweep = neutral_insertion_sweep(ref, ["Broken Golem", "Greedy Goblin"], optimized, 1, 10, 0)
         by_card = {row["card"]: row for row in sweep}
