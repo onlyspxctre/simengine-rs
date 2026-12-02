@@ -6,6 +6,64 @@
 
 use crate::registry::card_def;
 use crate::types::*;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
+/// Copy-on-write vector backed by `Arc<Vec<T>>`.
+/// Cloning is O(1); mutations copy only when another clone shares the buffer.
+#[derive(Clone)]
+pub struct CowVec<T>(pub Arc<Vec<T>>);
+
+impl<T> Default for CowVec<T> {
+    fn default() -> Self {
+        Self(Arc::new(Vec::new()))
+    }
+}
+
+impl<T> FromIterator<T> for CowVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self(Arc::new(Vec::from_iter(iter)))
+    }
+}
+
+impl<T> CowVec<T> {
+    pub fn new() -> Self {
+        Self(Arc::new(Vec::new()))
+    }
+    pub fn from_vec(v: Vec<T>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl<T> From<Vec<T>> for CowVec<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl<T> Deref for CowVec<T> {
+    type Target = Vec<T>;
+    #[inline]
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for CowVec<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a, T> IntoIterator for &'a CowVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 /// A card instance in a hand / deck / graveyard / exile zone.
 #[derive(Clone)]
@@ -72,29 +130,28 @@ impl Patron {
         (self.base_attack + self.plus_counters).max(0)
     }
 
-    pub fn has_keyword(&self, flag: u16) -> bool {
+    #[inline]
+    pub fn keyword_mask(&self) -> u16 {
         if self.is_asleep() {
-            return false;
+            return 0;
         }
-        if self.kw_remove & flag != 0 {
-            return false;
-        }
-        if self.def().keywords.has(flag) || (self.temp_keywords & flag != 0) || (self.kw_add & flag != 0) {
-            return true;
-        }
-        // Wartorn Barbarian keyword ladder from +1/+1 counters.
+        let mut mask = self.def().keywords.0 | self.temp_keywords | self.kw_add;
         if self.name() == "Wartorn Barbarian" {
-            if flag == Keywords::HASTE && self.plus_counters >= 1 {
-                return true;
+            if self.plus_counters >= 1 {
+                mask |= Keywords::HASTE;
             }
-            if flag == Keywords::CLEAVING && self.plus_counters >= 2 {
-                return true;
+            if self.plus_counters >= 2 {
+                mask |= Keywords::CLEAVING;
             }
-            if flag == Keywords::VINDICATOR && self.plus_counters >= 3 {
-                return true;
+            if self.plus_counters >= 3 {
+                mask |= Keywords::VINDICATOR;
             }
         }
-        false
+        mask & !self.kw_remove
+    }
+
+    pub fn has_keyword(&self, flag: u16) -> bool {
+        self.keyword_mask() & flag != 0
     }
 
     pub fn is_damaged(&self) -> bool {
@@ -174,15 +231,15 @@ pub struct Player {
     pub idx: usize,
     pub color: Faction,
     pub vitality: i32,
-    pub main_deck: Vec<CardInst>,
+    pub main_deck: CowVec<CardInst>,
     pub source_deck_remaining: i32,
     pub sources_total: i32,
     pub sources_tapped: i32,
     pub floating_colored: i32,
     pub floating_neutral: i32,
     pub hand: Vec<CardInst>,
-    pub graveyard: Vec<CardInst>,
-    pub exile: Vec<CardInst>,
+    pub graveyard: CowVec<CardInst>,
+    pub exile: CowVec<CardInst>,
     pub playable_exile: Vec<(CardInst, i32)>,
     pub board: Vec<Patron>,
     pub weapon: Option<Weapon>,
@@ -316,7 +373,7 @@ pub struct GameState {
     pub stack: Vec<StackItem>,
     /// Per-game card stat/keyword/speed overrides (for historical presets like
     /// v1 that change card power). Keyed by CardId. Empty = use registry defaults.
-    pub overrides: std::collections::HashMap<CardId, CardOverride>,
+    pub overrides: Arc<std::collections::HashMap<CardId, CardOverride>>,
 }
 
 /// Per-game printed card overrides. None fields keep the registry default.

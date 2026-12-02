@@ -23,30 +23,34 @@ use crate::types::*;
 /// for the existing call sites.
 pub use crate::weights::DEFAULT_WEIGHTS as WEIGHTS;
 
-const KW_RELEVANT: [u16; 5] = [
-    Keywords::CLEAVING,
-    Keywords::FIRST_STRIKE,
-    Keywords::VINDICATOR,
-    Keywords::SPELLGUARD,
-    Keywords::MENACING,
-];
+const KW_RELEVANT_MASK: u16 = Keywords::CLEAVING
+    | Keywords::FIRST_STRIKE
+    | Keywords::VINDICATOR
+    | Keywords::SPELLGUARD
+    | Keywords::MENACING;
 
-fn threat_sum(gs: &GameState, pidx: usize) -> f32 {
-    gs.players[pidx]
-        .board
-        .iter()
-        .filter(|p| !p.is_asleep())
-        .map(|p| p.current_attack(gs) as f32 * 2.2 + p.vitality as f32 * 0.9)
-        .sum()
-}
+#[inline]
+fn board_stats(gs: &GameState, pidx: usize) -> (i32, i32, i32, i32, f32, i32) {
+    let mut awake = 0i32;
+    let mut atk_sum = 0i32;
+    let mut vit_sum = 0i32;
+    let mut sleep_atk = 0i32;
+    let mut threat = 0.0f32;
+    let mut kw = 0i32;
 
-fn kw_count(gs: &GameState, pidx: usize) -> i32 {
-    gs.players[pidx]
-        .board
-        .iter()
-        .filter(|p| !p.is_asleep())
-        .map(|p| KW_RELEVANT.iter().filter(|&&k| p.has_keyword(k)).count() as i32)
-        .sum()
+    for p in &gs.players[pidx].board {
+        if p.is_asleep() {
+            sleep_atk += p.base_attack;
+        } else {
+            awake += 1;
+            let atk = p.current_attack(gs);
+            atk_sum += atk;
+            vit_sum += p.vitality;
+            threat += atk as f32 * 2.2 + p.vitality as f32 * 0.9;
+            kw += (p.keyword_mask() & KW_RELEVANT_MASK).count_ones() as i32;
+        }
+    }
+    (awake, atk_sum, vit_sum, sleep_atk, threat, kw)
 }
 
 /// The 21-feature vector from pidx's view (matches Python extract_features[:21]).
@@ -55,14 +59,8 @@ pub fn extract_features(gs: &GameState, pidx: usize) -> [f32; 21] {
     let me = &gs.players[pidx];
     let ov = &gs.players[opp];
 
-    let my_awake: Vec<&_> = me.board.iter().filter(|p| !p.is_asleep()).collect();
-    let op_awake: Vec<&_> = ov.board.iter().filter(|p| !p.is_asleep()).collect();
-    let my_atk: i32 = my_awake.iter().map(|p| p.current_attack(gs)).sum();
-    let op_atk: i32 = op_awake.iter().map(|p| p.current_attack(gs)).sum();
-    let my_vit: i32 = my_awake.iter().map(|p| p.vitality).sum();
-    let op_vit: i32 = op_awake.iter().map(|p| p.vitality).sum();
-    let my_sleep: i32 = me.board.iter().filter(|p| p.is_asleep()).map(|p| p.base_attack).sum();
-    let op_sleep: i32 = ov.board.iter().filter(|p| p.is_asleep()).map(|p| p.base_attack).sum();
+    let (my_awake, my_atk, my_vit, my_sleep, my_threat, my_kw) = board_stats(gs, pidx);
+    let (op_awake, op_atk, op_vit, op_sleep, op_threat, op_kw) = board_stats(gs, opp);
 
     [
         1.0,
@@ -70,8 +68,8 @@ pub fn extract_features(gs: &GameState, pidx: usize) -> [f32; 21] {
         me.vitality as f32 / 30.0,
         (my_atk - op_atk) as f32 / 10.0,
         (my_vit - op_vit) as f32 / 10.0,
-        (my_awake.len() as f32 - op_awake.len() as f32) / 5.0,
-        (threat_sum(gs, pidx) - threat_sum(gs, opp)) / 20.0,
+        (my_awake as f32 - op_awake as f32) / 5.0,
+        (my_threat - op_threat) / 20.0,
         (me.hand.len() as f32 - ov.hand.len() as f32) / 7.0,
         me.hand.len() as f32 / 10.0,
         (me.sources_total - ov.sources_total) as f32 / 10.0,
@@ -81,8 +79,8 @@ pub fn extract_features(gs: &GameState, pidx: usize) -> [f32; 21] {
         ov.weapon.as_ref().map(|w| w.attack).unwrap_or(0) as f32 / 6.0,
         my_sleep as f32 / 10.0,
         op_sleep as f32 / 10.0,
-        kw_count(gs, pidx) as f32 / 6.0,
-        kw_count(gs, opp) as f32 / 6.0,
+        my_kw as f32 / 6.0,
+        op_kw as f32 / 6.0,
         me.nodes.len() as f32 / 3.0,
         ov.nodes.len() as f32 / 3.0,
         (me.graveyard.len() as f32 - ov.graveyard.len() as f32) / 20.0,
