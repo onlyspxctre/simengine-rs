@@ -393,6 +393,31 @@ def neutral_insertion_sweep(ref, neutrals, optimized, agent, n, seed, *, only=No
     return rows
 
 
+def undertuned_summary(history, pools, colors, optimized):
+    cut_decks = {}
+    for rnd in history:
+        for deck, change in rnd["changes"].items():
+            cut_decks.setdefault(change["cut"], []).append(deck)
+    most_cut = sorted(
+        ({"card": card, "cuts": len(decks), "decks": sorted(set(decks))} for card, decks in cut_decks.items()),
+        key=lambda r: (r["cuts"], len(r["decks"]), r["card"]),
+        reverse=True,
+    )
+    used = {card for deck in optimized.values() for card, n in deck.items() if n > 0}
+    all_pool = sorted({card for pool in pools.values() for card in pool})
+    unused = [card for card in all_pool if card not in used]
+    return {"most_cut": most_cut, "unused_in_pool": unused}
+
+
+def show_undertuned_summary(summary):
+    print("\nUndertuned / unused card summary (0 extra games)")
+    if summary["most_cut"]:
+        cuts = ", ".join(f"{r['card']} ({r['cuts']}x across {len(r['decks'])}d)" for r in summary["most_cut"])
+        print(f"  Most cut: {cuts}")
+    if summary["unused_in_pool"]:
+        print(f"  0 copies in optimized: {', '.join(summary['unused_in_pool'])}")
+
+
 def show_card_audit(label, audit):
     print(f"\n{label} card audit ({audit['games_per_check']:,} games/check)")
     if audit.get("added_card_ablations"):
@@ -475,6 +500,9 @@ def main():
     report = {"preset": p.version, "seed": args.seed, "search_seconds": round(elapsed, 3),
               "rounds": history, "colors": colors, "shipped": shipped,
               "optimized": optimized, "holdouts": scores}
+    summary = undertuned_summary(history, pools, colors, optimized)
+    show_undertuned_summary(summary)
+    report["undertuned_summary"] = summary
     if args.audit_games:
         neutrals = sorted(
             name for name, card in p.cards.items()
