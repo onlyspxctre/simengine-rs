@@ -1,0 +1,548 @@
+{
+  "preset": "edge",
+  "seed": 11000000,
+  "search_seconds": 42.208,
+  "rounds": [
+    {
+      "round": 1,
+      "changes": {
+        "Midrange Ankhena": {
+          "cut": "Shifting Entropy",
+          "add": "Junk Golem",
+          "gain_pp": {
+            "Linear": 3.22265625,
+            "Heuristic": 6.54296875
+          }
+        },
+        "Enrage Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Drakespotter",
+          "gain_pp": {
+            "Linear": 2.24609375,
+            "Heuristic": 2.408854166666674
+          }
+        },
+        "Control Ankhena": {
+          "cut": "The Godrays",
+          "add": "Junk Golem",
+          "gain_pp": {
+            "Linear": 5.7291666666666625,
+            "Heuristic": 7.975260416666669
+          }
+        },
+        "Control Arcadia": {
+          "cut": "Lightning",
+          "add": "Chromatic Golem",
+          "gain_pp": {
+            "Linear": 5.6640625,
+            "Heuristic": 3.9713541666666687
+          }
+        },
+        "Aggro Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Farmer of the Prairie",
+          "gain_pp": {
+            "Linear": 2.994791666666663,
+            "Heuristic": 2.278645833333337
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "changes": {
+        "Midrange Ankhena": {
+          "cut": "Shifting Entropy",
+          "add": "Chromatic Golem",
+          "gain_pp": {
+            "Linear": 3.743489583333337,
+            "Heuristic": 3.304036458333326
+          }
+        },
+        "Enrage Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Greedy Goblin",
+          "gain_pp": {
+            "Linear": 3.743489583333337,
+            "Heuristic": 4.817708333333331
+          }
+        },
+        "Control Ankhena": {
+          "cut": "The Godrays",
+          "add": "Displaced Warrior",
+          "gain_pp": {
+            "Linear": 3.6621093749999947,
+            "Heuristic": 7.71484375
+          }
+        },
+        "Control Arcadia": {
+          "cut": "Lightning",
+          "add": "Scarlet Defect",
+          "gain_pp": {
+            "Linear": 3.336588541666663,
+            "Heuristic": 3.3040364583333313
+          }
+        },
+        "Aggro Legion": {
+          "cut": "Crimson Stained Axe",
+          "add": "Drakespotter",
+          "gain_pp": {
+            "Linear": 2.457682291666663,
+            "Heuristic": 3.352864583333337
+          }
+        }
+      }
+    }
+  ],
+  "colors": {
+    "Midrange Ankhena": "Ankhena",
+    "Enrage Legion": "Legion",
+    "Control Ankhena": "Ankhena",
+    "Control Arcadia": "Arcadia",
+    "Aggro Legion": "Legion"
+  },
+  "shipped": {
+    "Midrange Ankhena": {
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 3,
+      "Eclipse the Sun": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Sentinel of Ritual": 3,
+      "Shifting Entropy": 2,
+      "Slumbering Dragon": 3,
+      "The Godrays": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 3
+    },
+    "Enrage Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 3,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 2,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 3
+    },
+    "Control Ankhena": {
+      "Destroyer of Timelines": 3,
+      "Displaced Warrior": 2,
+      "Dustbound Scavenger": 3,
+      "Embalmed Corpse": 3,
+      "Entropic Reversal": 2,
+      "Eternal Slumber": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Shifting Entropy": 2,
+      "The Godrays": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 2
+    },
+    "Control Arcadia": {
+      "Alpha Defender": 3,
+      "Ancient Prophecy": 3,
+      "Banish": 3,
+      "Beta Defender": 3,
+      "Clairvoyant Mage": 3,
+      "Flash of Knowledge": 3,
+      "Lightning": 2,
+      "Mana Shield": 3,
+      "Mana Slice": 3,
+      "Meteor Shower": 3,
+      "Null Golem": 3,
+      "Omega Defender": 3,
+      "Repress": 2,
+      "Retrospection": 1,
+      "Scholar of Arcadia": 2
+    },
+    "Aggro Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 3,
+      "Decapitate": 3,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 2
+    }
+  },
+  "optimized": {
+    "Midrange Ankhena": {
+      "Chromatic Golem": 1,
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 3,
+      "Eclipse the Sun": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Junk Golem": 1,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Sentinel of Ritual": 3,
+      "Slumbering Dragon": 3,
+      "The Godrays": 3,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 3
+    },
+    "Enrage Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 1,
+      "Decapitate": 3,
+      "Drakespotter": 1,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 3
+    },
+    "Control Ankhena": {
+      "Destroyer of Timelines": 3,
+      "Displaced Warrior": 3,
+      "Dustbound Scavenger": 3,
+      "Embalmed Corpse": 3,
+      "Entropic Reversal": 2,
+      "Eternal Slumber": 3,
+      "Fruit of Eternality": 3,
+      "Greedy Goblin": 2,
+      "Junk Golem": 1,
+      "Sand Monster": 3,
+      "Sand Spear": 3,
+      "Shifting Entropy": 2,
+      "The Godrays": 1,
+      "Time Passage": 3,
+      "Timeless Champion": 3,
+      "Timeline Remnant": 2
+    },
+    "Control Arcadia": {
+      "Alpha Defender": 3,
+      "Ancient Prophecy": 3,
+      "Banish": 3,
+      "Beta Defender": 3,
+      "Chromatic Golem": 1,
+      "Clairvoyant Mage": 3,
+      "Flash of Knowledge": 3,
+      "Mana Shield": 3,
+      "Mana Slice": 3,
+      "Meteor Shower": 3,
+      "Null Golem": 3,
+      "Omega Defender": 3,
+      "Repress": 2,
+      "Retrospection": 1,
+      "Scarlet Defect": 1,
+      "Scholar of Arcadia": 2
+    },
+    "Aggro Legion": {
+      "Crimson Cavalier": 3,
+      "Crimson Stained Axe": 1,
+      "Decapitate": 3,
+      "Drakespotter": 1,
+      "Farmer of the Prairie": 1,
+      "Flame Spear": 3,
+      "Flurry": 3,
+      "Greedy Goblin": 3,
+      "Heedless Legionnaire": 3,
+      "Kingslayer": 3,
+      "Minotaur": 3,
+      "Scarlet Defect": 3,
+      "Scarlet Outrider": 3,
+      "Scarlet Vanguard": 3,
+      "Spoils of War": 2,
+      "Wartorn Barbarian": 2
+    }
+  },
+  "holdouts": {
+    "Rust Linear": {
+      "games_per_pair": 600,
+      "shipped_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 324,
+          "Control Ankhena": 446,
+          "Control Arcadia": 409,
+          "Aggro Legion": 328
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 276,
+          "Control Ankhena": 291,
+          "Control Arcadia": 434,
+          "Aggro Legion": 283
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 154,
+          "Enrage Legion": 309,
+          "Control Arcadia": 299,
+          "Aggro Legion": 287
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 191,
+          "Enrage Legion": 166,
+          "Control Ankhena": 301,
+          "Aggro Legion": 203
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 272,
+          "Enrage Legion": 317,
+          "Control Ankhena": 313,
+          "Control Arcadia": 397
+        }
+      },
+      "optimized_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 367,
+          "Control Ankhena": 480,
+          "Control Arcadia": 479,
+          "Aggro Legion": 369
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 319,
+          "Control Ankhena": 353,
+          "Control Arcadia": 467,
+          "Aggro Legion": 323
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 247,
+          "Enrage Legion": 370,
+          "Control Arcadia": 332,
+          "Aggro Legion": 367
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 258,
+          "Enrage Legion": 238,
+          "Control Ankhena": 376,
+          "Aggro Legion": 247
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 303,
+          "Enrage Legion": 350,
+          "Control Ankhena": 345,
+          "Control Arcadia": 423
+        }
+      },
+      "optimized_vs_optimized": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 324,
+          "Control Ankhena": 428,
+          "Control Arcadia": 396,
+          "Aggro Legion": 330
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 276,
+          "Control Ankhena": 282,
+          "Control Arcadia": 369,
+          "Aggro Legion": 291
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 172,
+          "Enrage Legion": 318,
+          "Control Arcadia": 302,
+          "Aggro Legion": 324
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 204,
+          "Enrage Legion": 231,
+          "Control Ankhena": 298,
+          "Aggro Legion": 205
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 270,
+          "Enrage Legion": 309,
+          "Control Ankhena": 276,
+          "Control Arcadia": 395
+        }
+      }
+    },
+    "Rust Heuristic": {
+      "games_per_pair": 600,
+      "shipped_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 352,
+          "Control Ankhena": 438,
+          "Control Arcadia": 493,
+          "Aggro Legion": 356
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 248,
+          "Control Ankhena": 323,
+          "Control Arcadia": 294,
+          "Aggro Legion": 279
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 162,
+          "Enrage Legion": 277,
+          "Control Arcadia": 363,
+          "Aggro Legion": 277
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 107,
+          "Enrage Legion": 306,
+          "Control Ankhena": 237,
+          "Aggro Legion": 305
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 244,
+          "Enrage Legion": 321,
+          "Control Ankhena": 323,
+          "Control Arcadia": 295
+        }
+      },
+      "optimized_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 414,
+          "Control Ankhena": 472,
+          "Control Arcadia": 539,
+          "Aggro Legion": 415
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 276,
+          "Control Ankhena": 351,
+          "Control Arcadia": 343,
+          "Aggro Legion": 329
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 304,
+          "Enrage Legion": 381,
+          "Control Arcadia": 416,
+          "Aggro Legion": 377
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 163,
+          "Enrage Legion": 337,
+          "Control Ankhena": 296,
+          "Aggro Legion": 323
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 296,
+          "Enrage Legion": 356,
+          "Control Ankhena": 347,
+          "Control Arcadia": 323
+        }
+      },
+      "optimized_vs_optimized": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 379,
+          "Control Ankhena": 363,
+          "Control Arcadia": 520,
+          "Aggro Legion": 394
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 221,
+          "Control Ankhena": 247,
+          "Control Arcadia": 306,
+          "Aggro Legion": 299
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 237,
+          "Enrage Legion": 353,
+          "Control Arcadia": 391,
+          "Aggro Legion": 333
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 80,
+          "Enrage Legion": 294,
+          "Control Ankhena": 209,
+          "Aggro Legion": 311
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 206,
+          "Enrage Legion": 301,
+          "Control Ankhena": 267,
+          "Control Arcadia": 289
+        }
+      }
+    },
+    "Rust FastFlatMC-lin": {
+      "games_per_pair": 8,
+      "shipped_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 4,
+          "Control Ankhena": 8,
+          "Control Arcadia": 1,
+          "Aggro Legion": 4
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 4,
+          "Control Ankhena": 1,
+          "Control Arcadia": 4,
+          "Aggro Legion": 4
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 0,
+          "Enrage Legion": 7,
+          "Control Arcadia": 4,
+          "Aggro Legion": 5
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 7,
+          "Enrage Legion": 4,
+          "Control Ankhena": 4,
+          "Aggro Legion": 4
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 4,
+          "Enrage Legion": 4,
+          "Control Ankhena": 3,
+          "Control Arcadia": 4
+        }
+      },
+      "optimized_vs_shipped": {
+        "Midrange Ankhena": {
+          "Enrage Legion": 7,
+          "Control Ankhena": 7,
+          "Control Arcadia": 4,
+          "Aggro Legion": 5
+        },
+        "Enrage Legion": {
+          "Midrange Ankhena": 3,
+          "Control Ankhena": 3,
+          "Control Arcadia": 7,
+          "Aggro Legion": 6
+        },
+        "Control Ankhena": {
+          "Midrange Ankhena": 5,
+          "Enrage Legion": 7,
+          "Control Arcadia": 4,
+          "Aggro Legion": 4
+        },
+        "Control Arcadia": {
+          "Midrange Ankhena": 6,
+          "Enrage Legion": 4,
+          "Control Ankhena": 5,
+          "Aggro Legion": 3
+        },
+        "Aggro Legion": {
+          "Midrange Ankhena": 3,
+          "Enrage Legion": 4,
+          "Control Ankhena": 5,
+          "Control Arcadia": 6
+        }
+      },
+      "game_cap": 240,
+      "total_games": 240,
+      "seconds": 12.095
+    }
+  }
+}
