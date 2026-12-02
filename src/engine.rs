@@ -234,7 +234,7 @@ impl GameState {
         let actual;
         {
             let pt = &mut self.players[pidx].board[board_i];
-            if pt.is_asleep() {
+            if pt.is_asleep() || pt.vitality <= 0 {
                 return;
             }
             let dmg = (raw - h).max(0);

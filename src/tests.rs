@@ -1434,4 +1434,16 @@ mod rules {
         let ff = FastFlatMcPolicy { rollouts: 6, ..Default::default() };
         assert_eq!(actions[ff.choose_action(&gs, 0, &actions)], Action::Pass);
     }
+
+    #[test]
+    fn chained_dragon_mirror_enrage_does_not_recurse_on_dead_dragon() {
+        use crate::agents::HeuristicPolicy;
+        let mut gs = dummy();
+        place(&mut gs, 0, "Chained Dragon", 5, 2, 0, false);
+        place(&mut gs, 1, "Chained Dragon", 5, 2, 0, false);
+        let h = HeuristicPolicy;
+        gs.apply_patron_damage_with(0, 0, 2, false, &h, &h);
+        assert!(gs.players[0].board.is_empty());
+        assert!(gs.players[1].board.is_empty());
+    }
 }

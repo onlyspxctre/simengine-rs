@@ -421,7 +421,7 @@ pub fn heuristic_chained_dragon_target(
     if let Some(pt) = p_opp
         .board
         .iter()
-        .filter(|pt| !pt.is_asleep() && pt.vitality <= eff && patron_threat(gs, pt) >= 7.0)
+        .filter(|pt| !pt.is_asleep() && pt.vitality > 0 && pt.vitality <= eff && patron_threat(gs, pt) >= 7.0)
         .max_by(|a, b| {
             patron_threat(gs, a)
                 .partial_cmp(&patron_threat(gs, b))
