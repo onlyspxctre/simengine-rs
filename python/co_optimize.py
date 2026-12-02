@@ -23,7 +23,9 @@ import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 JUDGES = (1, 0)  # Linear first, Heuristic second
-AGENT_NAMES = {1: "Linear", 0: "Heuristic"}
+FASTFLATMC_LIN = 5
+MAX_FAST_HOLDOUT_GAMES = 500
+AGENT_NAMES = {1: "Linear", 0: "Heuristic", FASTFLATMC_LIN: "FastFlatMC-lin"}
 DECK_SIZE = 40
 MAX_COPIES = 3
 BLOCK = 1_000_000_000  # disjoint search stages and holdout seed ranges
@@ -198,7 +200,7 @@ def search(judge, shipped, colors, pools, seconds, max_rounds, seed):
     return current, history, time.monotonic() - start
 
 
-def holdouts(ref, shipped, optimized, agent, n, seed):
+def holdouts(ref, shipped, optimized, agent, n, seed, *, include_new_field=True):
     def matrix(lhs, rhs, symmetric):
         out = {name: {} for name in lhs}
         pairs = combinations(lhs, 2) if symmetric else ((a, b) for a in lhs for b in rhs if a != b)
@@ -209,21 +211,50 @@ def holdouts(ref, shipped, optimized, agent, n, seed):
                 out[b][a] = n - w
         return out
 
-    return {"games_per_pair": n,
-            "shipped_vs_shipped": matrix(shipped, shipped, True),
-            "optimized_vs_shipped": matrix(optimized, shipped, False),
-            "optimized_vs_optimized": matrix(optimized, optimized, True)}
+    result = {"games_per_pair": n,
+              "shipped_vs_shipped": matrix(shipped, shipped, True),
+              "optimized_vs_shipped": matrix(optimized, shipped, False)}
+    if include_new_field:
+        result["optimized_vs_optimized"] = matrix(optimized, optimized, True)
+    return result
+
+
+def fast_holdout_budget(deck_count, cap):
+    if not 1 <= cap <= MAX_FAST_HOLDOUT_GAMES:
+        raise ValueError(f"FastFlatMC-lin holdout cap must be at most {MAX_FAST_HOLDOUT_GAMES} games")
+    if deck_count < 2:
+        raise ValueError("FastFlatMC-lin holdout needs at least two archetypes")
+    # Each unordered pair has one shared baseline and two one-sided upgrades.
+    # Each of those cells needs an even number of games for balanced seats.
+    cells = 3 * (deck_count * (deck_count - 1) // 2)
+    per_cell = 2 * (cap // (2 * cells))
+    if not per_cell:
+        raise ValueError(f"FastFlatMC-lin holdout needs at least {2 * cells} games for this field")
+    return per_cell, per_cell * cells
+
+
+def fast_holdout(ref, shipped, optimized, cap, seed):
+    n, total = fast_holdout_budget(len(shipped), cap)
+    start = time.monotonic()
+    result = holdouts(ref, shipped, optimized, FASTFLATMC_LIN, n, seed, include_new_field=False)
+    return {**result, "game_cap": cap, "total_games": total,
+            "seconds": round(time.monotonic() - start, 3)}
 
 
 def show_holdouts(label, result):
     n = result["games_per_pair"]
-    baseline, anchored, final = (result[key] for key in (
-        "shipped_vs_shipped", "optimized_vs_shipped", "optimized_vs_optimized"))
-    print(f"\n{label} holdout ({n:,} games per pairing)")
-    print(f"  {'Deck':<19}  Shipped   New vs shipped     New field")
+    baseline = result["shipped_vs_shipped"]
+    anchored = result["optimized_vs_shipped"]
+    final = result.get("optimized_vs_optimized")
+    size = f"{n:,} games per pairing"
+    if "total_games" in result:
+        size += f", {result['total_games']:,}/{result['game_cap']:,} games total, {result['seconds']:.1f}s"
+    print(f"\n{label} holdout ({size})")
+    print(f"  {'Deck':<19}  Shipped   New vs shipped" + ("     New field" if final is not None else ""))
     for name, old in baseline.items():
-        a, b, c = [100 * sum(row.values()) / (n * len(row)) for row in (old, anchored[name], final[name])]
-        print(f"  {name:<19} {a:6.1f}% {b:10.1f}% ({b-a:+.1f}pp) {c:10.1f}%")
+        a, b = [100 * sum(row.values()) / (n * len(row)) for row in (old, anchored[name])]
+        end = f" {100 * sum(final[name].values()) / (n * len(final[name])):10.1f}%" if final is not None else ""
+        print(f"  {name:<19} {a:6.1f}% {b:10.1f}% ({b-a:+.1f}pp){end}")
 
 
 def main():
@@ -234,6 +265,8 @@ def main():
     ap.add_argument("--seed", type=int, default=11_000_000)
     ap.add_argument("--holdout-games", type=int, default=4000, help="fresh games/pair per Rust judge")
     ap.add_argument("--python-games", type=int, default=0, help="optional fresh games/pair under native Python Linear")
+    ap.add_argument("--ffmclin-games", type=int, nargs="?", const=MAX_FAST_HOLDOUT_GAMES, default=0,
+                    metavar="CAP", help="optional FastFlatMC-lin holdout cap across all games (default cap: 500 when enabled)")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     output = args.output or Path(f"coopt-{args.version}.json")
@@ -249,6 +282,11 @@ def main():
     # Keep all five lists even when the archived four-deck v11 matrix omitted one.
     shipped = {name: dict(sorted(spec["cards"].items())) for name, spec in p.decks.items()}
     colors = {name: p.decks[name]["color"] for name in shipped}
+    if args.ffmclin_games:
+        try:
+            fast_holdout_budget(len(shipped), args.ffmclin_games)
+        except ValueError as e:
+            ap.error(str(e))
     pools = card_pools(p, set(colors.values()))
     for name, cards in shipped.items():
         check_deck(cards, pools[colors[name]])
@@ -270,6 +308,14 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"\nSaved lists, accepted swaps, and Rust holdouts: {output}", flush=True)
+
+    if args.ffmclin_games:
+        label = "Rust " + AGENT_NAMES[FASTFLATMC_LIN]
+        print(f"\nValidating with {label}...", flush=True)
+        scores[label] = fast_holdout(judge, shipped, optimized, args.ffmclin_games, base_seed + 2 * BLOCK)
+        show_holdouts(label, scores[label])
+        output.write_text(json.dumps(report, indent=2) + "\n")
+        print(f"\nAdded FastFlatMC-lin holdout to {output}", flush=True)
 
     if args.python_games:
         print("\nValidating in the native Python engine...", flush=True)

@@ -1,3 +1,4 @@
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -6,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 import sim_presets
-from co_optimize import Referee, card_pools, check_deck, holdouts, opponents, swaps
+from co_optimize import (FASTFLATMC_LIN, JUDGES, Referee, card_pools, check_deck,
+                         fast_holdout, fast_holdout_budget, holdouts, opponents, swaps)
 from sim_presets import CURRENT_VERSION, RULES_PATH, get_preset, list_presets, overrides_for, printed_card_names
 
 
@@ -94,6 +96,36 @@ class CoOptimizeTests(unittest.TestCase):
         self.assertEqual(opponents([new, shipped, shipped], "a"), {
             "b": [{"new b": 40}, {"old b": 40}], "c": [{"old c": 40}],
         })
+
+    def test_fast_holdout_honors_total_cap_and_reuses_baseline_seeds(self):
+        calls = []
+
+        def batch(a, da, b, db, agent, seeds):
+            calls.append((a, b, agent, tuple(seeds)))
+            return 0
+
+        shipped = {name: {name: 40} for name in "abcde"}
+        optimized = {name: {f"optimized {name}": 40} for name in shipped}
+        ref = Referee(shipped, batch)
+        result = fast_holdout(ref, shipped, optimized, 500, 123)
+        self.assertEqual(result["game_cap"], 500)
+        self.assertEqual(result["total_games"], 480)
+        self.assertEqual(result["games_per_pair"], 16)
+        self.assertNotIn("optimized_vs_optimized", result)
+        self.assertNotIn(FASTFLATMC_LIN, JUDGES)
+        self.assertEqual(sum(len(seeds) for *_, seeds in calls), 480)
+        self.assertTrue(all(agent == FASTFLATMC_LIN and len(seeds) == 8
+                            for _, _, agent, seeds in calls))
+        # Each direction/seed block is run once for the shared baseline and
+        # once for each archetype's upgrade. No duplicate baseline matrix.
+        self.assertEqual(len(set(calls)), 20)
+        self.assertEqual(set(Counter(calls).values()), {3})
+        self.assertEqual(fast_holdout_budget(5, 60), (2, 60))
+        for invalid in (-1, 59, 501):
+            with self.assertRaises(ValueError):
+                fast_holdout_budget(5, invalid)
+        with self.assertRaises(ValueError):
+            fast_holdout_budget(1, 500)
 
     def test_matchup_seats_do_not_depend_on_candidate_side(self):
         calls = []
