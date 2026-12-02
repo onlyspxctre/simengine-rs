@@ -437,7 +437,7 @@ mod rules {
             let blocker = place(&mut gs, 1, "Greedy Goblin", 1, 3, 0, false);
             give(&mut gs, 0, "Flame Spear");
             if fast {
-                gs.overrides.insert(id("Flame Spear"), crate::state::CardOverride { speed: Some(1), ..Default::default() });
+                std::sync::Arc::make_mut(&mut gs.overrides).insert(id("Flame Spear"), crate::state::CardOverride { speed: Some(1), ..Default::default() });
             }
             let a = CombatScript { play: Action::play_target(0, blocker), before: false, block: None };
             let d = CombatScript { play: Action::Pass, before: false, block: Some(blocker) };
@@ -616,7 +616,7 @@ mod rules {
     fn replacing_a_kingslayer_triggers_wither_and_reequip_uses_reduced_attack() {
         let mut gs = dummy();
         let king = give(&mut gs, 0, "Kingslayer");
-        gs.overrides.insert(id("Kingslayer"), crate::state::CardOverride { durability: Some(4), ..Default::default() });
+        std::sync::Arc::make_mut(&mut gs.overrides).insert(id("Kingslayer"), crate::state::CardOverride { durability: Some(4), ..Default::default() });
         play(&mut gs, 0, king, 0);
         assert_eq!(gs.players[0].weapon.as_ref().unwrap().durability, 2);
         let axe = give(&mut gs, 0, "Crimson Stained Axe");
@@ -857,10 +857,11 @@ mod rules {
         for archived in [false, true] {
             let mut gs = dummy();
             if archived {
-                gs.overrides.insert(id("Repress"), CardOverride { gray_cost: Some(0), ..Default::default() });
-                gs.overrides.insert(id("Meteor Shower"), CardOverride { colored_cost: Some(7), ..Default::default() });
-                gs.overrides.insert(id("Mana Shield Token"), CardOverride { vitality: Some(3), ..Default::default() });
-                gs.overrides.insert(id("Null Golem"), CardOverride { attack: Some(3), vitality: Some(3), ..Default::default() });
+                let ov = std::sync::Arc::make_mut(&mut gs.overrides);
+                ov.insert(id("Repress"), CardOverride { gray_cost: Some(0), ..Default::default() });
+                ov.insert(id("Meteor Shower"), CardOverride { colored_cost: Some(7), ..Default::default() });
+                ov.insert(id("Mana Shield Token"), CardOverride { vitality: Some(3), ..Default::default() });
+                ov.insert(id("Null Golem"), CardOverride { attack: Some(3), vitality: Some(3), ..Default::default() });
             }
             gs.players[0].sources_total = 1;
             give(&mut gs, 0, "Repress");
@@ -907,7 +908,7 @@ mod rules {
     fn dynamic_cost_uses_archived_printed_cost_as_its_base() {
         let mut gs = dummy();
         let dragon = id("Slumbering Dragon");
-        gs.overrides.insert(dragon, crate::state::CardOverride { colored_cost: Some(12), ..Default::default() });
+        std::sync::Arc::make_mut(&mut gs.overrides).insert(dragon, crate::state::CardOverride { colored_cost: Some(12), ..Default::default() });
         let uid = gs.new_uid();
         gs.move_to_graveyard(0, CardInst { uid, id: id("Time Passage"), owner: 0, wither_penalty: 0 });
         assert_eq!(gs.printed_total_cost(dragon), 12);
@@ -1220,7 +1221,7 @@ mod rules {
         let weak2 = CardInst { uid: gs.new_uid(), id: id("Scholar of Arcadia"), owner: 0, wither_penalty: 0 };
         let strong = CardInst { uid: gs.new_uid(), id: id("Meteor Shower"), owner: 0, wither_penalty: 0 };
         let filler = CardInst { uid: gs.new_uid(), id: id("Null Golem"), owner: 0, wither_penalty: 0 };
-        gs.players[0].main_deck = vec![weak1.clone(), strong.clone(), weak2.clone(), filler.clone()];
+        gs.players[0].main_deck = vec![weak1.clone(), strong.clone(), weak2.clone(), filler.clone()].into();
         give(&mut gs, 0, "Clairvoyant Mage");
         apply_action(&mut gs, 0, Action::play(0), &HeuristicPolicy, &NoResp);
         // Predict(3) keeps Meteor Shower (7.5) on top, puts weak1 & weak2 on bottom; then Clairvoyant exiles top (Meteor Shower -> wait: no, Predict(3) leaves [strong, filler, weak1, weak2] -> exiles strong, draws filler!).
@@ -1240,7 +1241,7 @@ mod rules {
         let opp_strong = CardInst { uid: gs3.new_uid(), id: id("Meteor Shower"), owner: 1, wither_penalty: 0 };
         let opp_weak = CardInst { uid: gs3.new_uid(), id: id("Greedy Goblin"), owner: 1, wither_penalty: 0 };
         let opp_mid = CardInst { uid: gs3.new_uid(), id: id("Null Golem"), owner: 1, wither_penalty: 0 };
-        gs3.players[1].main_deck = vec![opp_strong.clone(), opp_weak.clone(), opp_mid];
+        gs3.players[1].main_deck = vec![opp_strong.clone(), opp_weak.clone(), opp_mid].into();
         give(&mut gs3, 0, "Mind Scramble");
         apply_action(&mut gs3, 0, Action::play(0), &HeuristicPolicy, &NoResp);
         assert_eq!(gs3.players[1].main_deck[0].uid, opp_weak.uid);

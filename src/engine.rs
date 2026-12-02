@@ -65,7 +65,7 @@ pub fn new_game(
         grim_reaper_bonus: 0,
         skip_opponent_turn_owner: None,
         stack: Vec::new(),
-        overrides: std::collections::HashMap::new(),
+        overrides: std::sync::Arc::new(std::collections::HashMap::new()),
     }
 }
 
@@ -400,7 +400,7 @@ pub(crate) fn resolve_predict(
     let mut rest = keep;
     rest.append(&mut gs.players[pidx].main_deck);
     rest.append(&mut bot);
-    gs.players[pidx].main_deck = rest;
+    gs.players[pidx].main_deck = rest.into();
     n_bot
 }
 
@@ -441,7 +441,7 @@ pub(crate) fn resolve_predict_opponent(
     let mut rest = keep;
     rest.append(&mut gs.players[opp_idx].main_deck);
     rest.append(&mut bot);
-    gs.players[opp_idx].main_deck = rest;
+    gs.players[opp_idx].main_deck = rest.into();
     n_bot
 }
 

@@ -700,10 +700,10 @@ impl CardHooks for EntropicReversal {
     ) {
         let gy: Vec<CardInst> = gs.players[pidx].graveyard.drain(..).collect();
         let deck: Vec<CardInst> = gs.players[pidx].main_deck.drain(..).collect();
-        gs.players[pidx].main_deck = gy;
+        gs.players[pidx].main_deck = gy.into();
         let deck2 = &mut gs.players[pidx].main_deck;
         gs.rng.shuffle(deck2);
-        gs.players[pidx].graveyard = deck;
+        gs.players[pidx].graveyard = deck.into();
     }
 }
 

@@ -239,7 +239,7 @@ fn run_one(
     seed: u64,
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
-    gs.overrides = overrides.clone();
+    gs.overrides = overrides.clone().into();
     // agent codes: 0 heuristic, 1 linear (optional custom weights), 2 mcts, ...
     let mk = |code: u8, seed: u64, seat: u8| -> Box<dyn crate::action::Policy> {
         match code {
@@ -376,7 +376,7 @@ fn collect_features(
                 let (d0, c0) = &specs[i];
                 let (d1, c1) = &specs[j];
                 let mut gs = crate::engine::new_game(d0, *c0, d1, *c1, fl, seed);
-                gs.overrides = ovr.clone();
+                gs.overrides = ovr.clone().into();
                 let h = HeuristicPolicy;
                 // agent only affects piloting; for data collection default heuristic
                 let _ = agent;
