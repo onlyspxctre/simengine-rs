@@ -45,6 +45,7 @@ pub struct Patron {
     /// Permanent keyword overrides baked at summon from per-game card overrides.
     pub kw_add: u16,
     pub kw_remove: u16,
+    pub exile_on_destroy: bool,
 }
 
 impl Patron {

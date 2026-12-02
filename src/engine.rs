@@ -114,6 +114,7 @@ impl GameState {
             temp_keywords: 0,
             kw_add: 0,
             kw_remove: 0,
+            exile_on_destroy: false,
         });
     }
 
@@ -285,7 +286,7 @@ impl GameState {
         let pt = self.players[pidx].board.remove(board_i);
         let c = CardInst { uid: pt.uid, id: pt.id, owner: pt.owner, wither_penalty: 0 };
         if !pt.def().is_token {
-            if pt.name() == "Omega Defender" && !obliterate {
+            if (pt.name() == "Omega Defender" || pt.exile_on_destroy) && !obliterate {
                 self.move_to_exile(pt.owner, c);
             } else {
                 self.move_to_graveyard(pt.owner, c);
@@ -341,6 +342,7 @@ impl GameState {
             temp_keywords: 0,
             kw_add: ov.kw_add,
             kw_remove: ov.kw_remove,
+            exile_on_destroy: false,
         });
         card_hooks(id).on_bloom(self, pidx, uid, policy);
         uid
@@ -1959,7 +1961,13 @@ fn cast_graveyard_card(
     }
     gs.pay_cost_extra(pidx, col, gray, extra_tap);
     let c = gs.players[pidx].graveyard.remove(gy_idx);
+    let prev_len = gs.players[pidx].board.len();
     finish_card_cast(gs, pidx, c, speed, TargetInfo::default(), 0, false, a0, a1);
+    if gs.players[pidx].board.len() > prev_len {
+        if let Some(pt) = gs.players[pidx].board.last_mut().filter(|pt| pt.name() == "Junk Golem") {
+            pt.exile_on_destroy = true;
+        }
+    }
     true
 }
 

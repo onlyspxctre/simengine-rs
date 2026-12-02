@@ -35,7 +35,7 @@ mod rules {
             base_attack: atk, max_vitality: vit, vitality: vit,
             plus_counters: 0, shackle_counters: 0, slumber_counters: asleep,
             summoning_sick: ss, tapped: false, attacked_this_turn: 0,
-            temp_keywords: 0, kw_add: 0, kw_remove: 0,
+            temp_keywords: 0, kw_add: 0, kw_remove: 0, exile_on_destroy: false,
         });
         uid
     }
@@ -1445,5 +1445,20 @@ mod rules {
         gs.apply_patron_damage_with(0, 0, 2, false, &h, &h);
         assert!(gs.players[0].board.is_empty());
         assert!(gs.players[1].board.is_empty());
+    }
+
+    #[test]
+    fn junk_golem_cast_from_graveyard_exiles_on_death() {
+        let mut gs = dummy();
+        let uid = gs.new_uid();
+        gs.players[0].graveyard.push(CardInst { uid, id: id("Junk Golem"), owner: 0, wither_penalty: 0 });
+        place(&mut gs, 0, "Greedy Goblin", 2, 2, 0, false);
+        apply_action(&mut gs, 0, Action::PlayGraveyard { gy_idx: 0 }, &NoResp, &NoResp);
+        assert_eq!(gs.players[0].board.len(), 2);
+        assert!(gs.players[0].board[1].exile_on_destroy);
+        gs.destroy_patron(0, 1);
+        assert!(gs.players[0].graveyard.is_empty());
+        assert_eq!(gs.players[0].exile.len(), 1);
+        assert_eq!(gs.players[0].exile[0].name(), "Junk Golem");
     }
 }
