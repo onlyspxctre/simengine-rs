@@ -186,6 +186,16 @@ class CoOptimizeTests(unittest.TestCase):
         )
         self.assertEqual(summary["most_cut"], [{"card": "Weak Card", "cuts": 1, "decks": ["a"]}])
         self.assertEqual(summary["unused_in_pool"], ["Unused Card", "Weak Card"])
+        self.assertEqual(summary["same_faction_overlap"], [{"decks": ["a", "b"], "shared": 3}])
+
+        locked = list(swaps({"Core": 2, "Flex": 38}, frozenset({"Core", "Flex", "New"}), min_counts={"Core": 2}))
+        self.assertTrue(all(cut != "Core" for cut, _, _ in locked))
+        capped = list(swaps(
+            {"A": 20, "B": 20},
+            frozenset({"A", "B", "C"}),
+            siblings=[({"A": 19, "B": 20, "C": 1}, 39)],
+        ))
+        self.assertTrue(all((cut, add) != ("A", "C") for cut, add, _ in capped))
 
         sweep = neutral_insertion_sweep(ref, ["Broken Golem", "Greedy Goblin"], optimized, 1, 10, 0)
         by_card = {row["card"]: row for row in sweep}

@@ -54,8 +54,14 @@ def check_deck(cards, pool):
         raise ValueError(f"Deck has unavailable cards: {', '.join(sorted(illegal))}")
 
 
-def swaps(cards, pool):
+def shared_cards(a, b):
+    return sum(min(a.get(k, 0), b.get(k, 0)) for k in a.keys() & b.keys())
+
+
+def swaps(cards, pool, *, min_counts=None, siblings=()):
     for cut in sorted(cards):
+        if min_counts and cards[cut] <= min_counts.get(cut, 0):
+            continue
         for add in sorted(pool):
             if cut == add or cards.get(add, 0) >= MAX_COPIES:
                 continue
@@ -64,6 +70,8 @@ def swaps(cards, pool):
             if not trial[cut]:
                 del trial[cut]
             trial[add] = trial.get(add, 0) + 1
+            if siblings and any(shared_cards(trial, sib) > limit for sib, limit in siblings):
+                continue
             # Rust expands a deck in insertion order before shuffling. Always
             # use the same sort convention, including for the shipped lists.
             yield cut, add, dict(sorted(trial.items()))
@@ -142,12 +150,16 @@ def average(scores):
     return sum(v * JUDGE_WEIGHTS[k] for k, v in scores.items()) / total_w
 
 
-def search(judge, shipped, colors, pools, seconds, max_rounds, seed):
+def search(judge, shipped, colors, pools, seconds, max_rounds, seed, *, cores=None, max_overlap=30):
     current = shipped.copy()
     previous = shipped
     history = []
     start = time.monotonic()
     deadline = start + seconds if seconds else float("inf")
+    initial_overlap = {
+        (a, b): shared_cards(shipped[a], shipped[b])
+        for a, b in combinations(shipped, 2) if colors[a] == colors[b]
+    }
 
     def check_time():
         if time.monotonic() >= deadline:
@@ -163,9 +175,16 @@ def search(judge, shipped, colors, pools, seconds, max_rounds, seed):
                 check_time()
                 active = opponents([snapshot], name)
                 archive = opponents([snapshot, shipped, previous], name)
+                siblings = []
+                if max_overlap:
+                    for other, other_deck in snapshot.items():
+                        if other != name and colors[other] == colors[name]:
+                            base_ov = initial_overlap.get((name, other), initial_overlap.get((other, name), 0))
+                            siblings.append((other_deck, max(max_overlap, base_ov)))
                 search_seed = seed + rnd * 3 * BLOCK
                 screened = []
-                for cut, add, deck in swaps(baseline, pools[colors[name]]):
+                min_counts = cores.get(name) if cores else None
+                for cut, add, deck in swaps(baseline, pools[colors[name]], min_counts=min_counts, siblings=siblings):
                     check_time()
                     wr = average(rates(judge, name, deck, active, (1,), 48, search_seed))
                     screened.append((wr, cut, add, deck))
@@ -406,7 +425,11 @@ def undertuned_summary(history, pools, colors, optimized):
     used = {card for deck in optimized.values() for card, n in deck.items() if n > 0}
     all_pool = sorted({card for pool in pools.values() for card in pool})
     unused = [card for card in all_pool if card not in used]
-    return {"most_cut": most_cut, "unused_in_pool": unused}
+    overlaps = [
+        {"decks": [a, b], "shared": shared_cards(optimized[a], optimized[b])}
+        for a, b in combinations(optimized, 2) if colors[a] == colors[b]
+    ]
+    return {"most_cut": most_cut, "unused_in_pool": unused, "same_faction_overlap": overlaps}
 
 
 def show_undertuned_summary(summary):
@@ -416,6 +439,9 @@ def show_undertuned_summary(summary):
         print(f"  Most cut: {cuts}")
     if summary["unused_in_pool"]:
         print(f"  0 copies in optimized: {', '.join(summary['unused_in_pool'])}")
+    if summary.get("same_faction_overlap"):
+        ov = ", ".join(f"{r['decks'][0]} / {r['decks'][1]}: {r['shared']}/{DECK_SIZE}" for r in summary["same_faction_overlap"])
+        print(f"  Same-faction overlap: {ov}")
 
 
 def show_card_audit(label, audit):
@@ -462,6 +488,10 @@ def main():
                     help="audit 1 copy of every card in each optimized deck instead of only newly added cards")
     ap.add_argument("--audit-ffmclin", type=int, default=0,
                     help="optional FastFlatMC-lin games per check on flagged card-audit outliers")
+    ap.add_argument("--max-overlap", type=int, default=30,
+                    help="max shared cards between same-faction decks during search (0 to disable)")
+    ap.add_argument("--cores", type=Path,
+                    help="optional JSON file mapping deck names to minimum protected card counts")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     output = args.output or Path(f"coopt-{args.version}.json")
@@ -486,8 +516,12 @@ def main():
     for name, cards in shipped.items():
         check_deck(cards, pools[colors[name]])
     judge = Referee(shipped, partial(rust_batch, colors, p.rule_flags, overrides=overrides_for(p.version)))
+    cores = json.loads(args.cores.read_text()) if args.cores else None
     print(f"{p.version}: {', '.join(shipped)} | {args.seconds:g}s search budget", flush=True)
-    optimized, history, elapsed = search(judge, shipped, colors, pools, args.seconds, args.rounds, args.seed)
+    optimized, history, elapsed = search(
+        judge, shipped, colors, pools, args.seconds, args.rounds, args.seed,
+        cores=cores, max_overlap=args.max_overlap,
+    )
     print(f"Search finished in {elapsed:.1f}s, {len(history)} completed rounds with accepted swaps.", flush=True)
     for name, cards in optimized.items():
         check_deck(cards, pools[colors[name]])
