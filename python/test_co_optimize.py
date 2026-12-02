@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import patch
 
 import sim_presets
-from co_optimize import (FASTFLATMC_LIN, JUDGES, Referee, card_pools, check_deck,
-                         fast_holdout, fast_holdout_budget, holdouts, opponents, swaps)
+from co_optimize import (FASTFLATMC_LIN, JUDGES, Referee, added_card_ablations,
+                         card_pools, check_deck, fast_holdout, fast_holdout_budget,
+                         holdouts, neutral_insertion_sweep, opponents, swaps)
 from sim_presets import CURRENT_VERSION, RULES_PATH, get_preset, list_presets, overrides_for, printed_card_names
 
 
@@ -150,6 +151,32 @@ class CoOptimizeTests(unittest.TestCase):
         self.assertEqual(result["shipped_vs_shipped"], {"a": {"b": 6}, "b": {"a": 0}})
         self.assertEqual(result["optimized_vs_shipped"], {"a": {"b": 6}, "b": {"a": 3}})
         self.assertEqual(result["optimized_vs_optimized"], {"a": {"b": 3}, "b": {"a": 3}})
+
+    def test_card_audit_detects_added_and_neutral_outliers(self):
+        def batch(a, da, b, db, agent, seeds):
+            da_broken = da.get("Broken Golem", 0)
+            db_broken = db.get("Broken Golem", 0)
+            if da_broken > db_broken:
+                return len(seeds)
+            if da_broken < db_broken:
+                return 0
+            return len(seeds) // 2
+
+        ref = Referee(["a", "b"], batch)
+        shipped = {"a": {"Greedy Goblin": 3, "Alpha": 37}, "b": {"Greedy Goblin": 3, "Beta": 37}}
+        optimized = {"a": {"Greedy Goblin": 3, "Broken Golem": 2, "Alpha": 35}, "b": {"Greedy Goblin": 3, "Beta": 37}}
+
+        ablations = added_card_ablations(ref, shipped, optimized, 1, 10, 0)
+        self.assertEqual(len(ablations), 1)
+        self.assertEqual(ablations[0]["card"], "Broken Golem")
+        self.assertEqual(ablations[0]["edge_pp"], 50.0)
+        self.assertTrue(ablations[0]["outlier"])
+
+        sweep = neutral_insertion_sweep(ref, ["Broken Golem", "Greedy Goblin"], optimized, 1, 10, 0)
+        by_card = {row["card"]: row for row in sweep}
+        self.assertTrue(by_card["Broken Golem"]["outlier"])
+        self.assertEqual(by_card["Broken Golem"]["deltas_pp"], {"a": 50.0, "b": 50.0})
+        self.assertNotIn("Greedy Goblin", by_card)  # already 3 copies in both decks
 
 
 if __name__ == "__main__":

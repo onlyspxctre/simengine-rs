@@ -26,6 +26,8 @@ JUDGES = (1, 0)  # Linear (80%) and Heuristic (20%)
 JUDGE_WEIGHTS = {1: 0.8, 0: 0.2, "Linear": 0.8, "Heuristic": 0.2}
 FASTFLATMC_LIN = 5
 MAX_FAST_HOLDOUT_GAMES = 500
+OUTLIER_PER_COPY_PP = 5.0
+NEUTRAL_AVG_OUTLIER_PP = 2.5
 AGENT_NAMES = {1: "Linear", 0: "Heuristic", FASTFLATMC_LIN: "FastFlatMC-lin"}
 DECK_SIZE = 40
 MAX_COPIES = 3
@@ -261,6 +263,127 @@ def show_holdouts(label, result):
         print(f"  {name:<19} {a:6.1f}% {b:10.1f}% ({b-a:+.1f}pp){end}")
 
 
+def swap_cards(cards, cuts, adds):
+    trial = cards.copy()
+    for cut in cuts:
+        trial[cut] -= 1
+        if trial[cut] == 0:
+            del trial[cut]
+    for add in adds:
+        trial[add] = trial.get(add, 0) + 1
+    return dict(sorted(trial.items()))
+
+
+def _ablation_replacements(deck, shipped_deck, card, count):
+    replacements = []
+    for candidate in ("Greedy Goblin", "Chromatic Golem"):
+        if candidate == card:
+            continue
+        room = MAX_COPIES - deck.get(candidate, 0)
+        take = min(room, count - len(replacements))
+        replacements.extend([candidate] * take)
+    for cut_card in sorted(shipped_deck):
+        if len(replacements) >= count:
+            break
+        if cut_card == card:
+            continue
+        room = min(MAX_COPIES - deck.get(cut_card, 0), max(0, shipped_deck[cut_card] - deck.get(cut_card, 0)))
+        take = min(room, count - len(replacements))
+        replacements.extend([cut_card] * take)
+    for fallback in sorted(shipped_deck):
+        if len(replacements) >= count:
+            break
+        if fallback == card:
+            continue
+        room = MAX_COPIES - deck.get(fallback, 0) - replacements.count(fallback)
+        take = min(max(0, room), count - len(replacements))
+        replacements.extend([fallback] * take)
+    return replacements
+
+
+def added_card_ablations(ref, shipped, optimized, agent, n, seed, *, only=None):
+    rows = []
+    for idx, (name, opt_deck) in enumerate(optimized.items()):
+        ship_deck = shipped[name]
+        for jdx, card in enumerate(sorted(opt_deck)):
+            added = opt_deck[card] - ship_deck.get(card, 0)
+            if added <= 0:
+                continue
+            if only is not None and (name, card) not in only:
+                continue
+            replacements = _ablation_replacements(opt_deck, ship_deck, card, added)
+            if len(replacements) != added:
+                continue
+            without = swap_cards(opt_deck, [card] * added, replacements)
+            wins = ref.wins(name, opt_deck, name, without, agent, n, seed + idx * 100 + jdx)
+            edge_pp = 100 * (wins / n - 0.5)
+            per_copy_pp = edge_pp / added
+            rows.append({
+                "deck": name,
+                "card": card,
+                "added_copies": added,
+                "replaced_with": replacements,
+                "edge_pp": round(edge_pp, 2),
+                "per_copy_pp": round(per_copy_pp, 2),
+                "outlier": per_copy_pp >= OUTLIER_PER_COPY_PP,
+            })
+    rows.sort(key=lambda r: r["per_copy_pp"], reverse=True)
+    return rows
+
+
+def _neutral_cut_slot(cards, neutral):
+    for preferred in ("Greedy Goblin", "Chromatic Golem"):
+        if preferred != neutral and cards.get(preferred, 0) >= 1:
+            return preferred
+    candidates = [c for c in sorted(cards) if c != neutral]
+    return min(candidates, key=lambda c: (cards[c], c))
+
+
+def neutral_insertion_sweep(ref, neutrals, optimized, agent, n, seed, *, only=None):
+    rows = []
+    targets = [c for c in sorted(neutrals) if only is None or c in only]
+    for idx, neutral in enumerate(targets):
+        deltas = {}
+        for jdx, (name, cards) in enumerate(optimized.items()):
+            if cards.get(neutral, 0) >= MAX_COPIES:
+                continue
+            cut = _neutral_cut_slot(cards, neutral)
+            trial = swap_cards(cards, [cut], [neutral])
+            wins = ref.wins(name, trial, name, cards, agent, n, seed + idx * 100 + jdx)
+            deltas[name] = round(100 * (wins / n - 0.5), 2)
+        if not deltas:
+            continue
+        avg_pp = sum(deltas.values()) / len(deltas)
+        max_pp = max(deltas.values())
+        pos = sum(1 for v in deltas.values() if v >= 1.5)
+        rows.append({
+            "card": neutral,
+            "deltas_pp": deltas,
+            "avg_delta_pp": round(avg_pp, 2),
+            "max_delta_pp": round(max_pp, 2),
+            "outlier": max_pp >= OUTLIER_PER_COPY_PP or (avg_pp >= NEUTRAL_AVG_OUTLIER_PP and pos >= 3),
+        })
+    rows.sort(key=lambda r: (r["max_delta_pp"], r["avg_delta_pp"]), reverse=True)
+    return rows
+
+
+def show_card_audit(label, audit):
+    print(f"\n{label} card audit ({audit['games_per_check']:,} games/check)")
+    if audit["added_card_ablations"]:
+        print("  Added-card ablations (optimized vs replaced with baseline):")
+        for row in audit["added_card_ablations"]:
+            tag = " [OUTLIER]" if row["outlier"] else ""
+            repl = ", ".join(row["replaced_with"])
+            print(f"    {row['deck']:<18} +{row['added_copies']}x {row['card']:<22} "
+                  f"vs [{repl}]: {row['edge_pp']:+5.1f}pp ({row['per_copy_pp']:+5.1f}pp/copy){tag}")
+    if audit["neutral_insertion_sweep"]:
+        print("  Cross-archetype Neutral insertion (+1 copy mirror delta):")
+        for row in audit["neutral_insertion_sweep"]:
+            tag = " [OUTLIER]" if row["outlier"] else ""
+            detail = ", ".join(f"{''.join(w[:3] for w in d.split())}:{v:+.1f}" for d, v in row["deltas_pp"].items())
+            print(f"    {row['card']:<22} avg {row['avg_delta_pp']:+5.1f}pp | max {row['max_delta_pp']:+5.1f}pp | {detail}{tag}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", choices=list_presets(), default=CURRENT_VERSION)
@@ -271,6 +394,10 @@ def main():
     ap.add_argument("--python-games", type=int, default=0, help="optional fresh games/pair under native Python Linear")
     ap.add_argument("--ffmclin-games", type=int, nargs="?", const=MAX_FAST_HOLDOUT_GAMES, default=0,
                     metavar="CAP", help="optional FastFlatMC-lin holdout cap across all games (default cap: 500 when enabled)")
+    ap.add_argument("--audit-games", type=int, default=1000,
+                    help="games per check for added-card ablation & Neutral sweep under Linear (0 to skip)")
+    ap.add_argument("--audit-ffmclin", type=int, default=0,
+                    help="optional FastFlatMC-lin games per check on flagged card-audit outliers")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     output = args.output or Path(f"coopt-{args.version}.json")
@@ -278,9 +405,9 @@ def main():
         ap.error("use a positive time budget or a round cap (1–1000)")
     if not 0 <= args.seed < 2**32:
         ap.error("--seed must be a nonnegative 32-bit integer")
-    for n in (args.holdout_games, args.python_games or 2):
+    for n in (args.holdout_games, args.python_games or 2, args.audit_games or 2, args.audit_ffmclin or 2):
         if not 2 <= n <= 99_998 or n % 2:
-            ap.error("holdout game counts must be positive even numbers below 100,000 (or 0 to skip Python)")
+            ap.error("game counts must be positive even numbers below 100,000 (or 0 to skip optional checks)")
 
     p = get_preset(args.version)
     # Keep all five lists even when the archived four-deck v11 matrix omitted one.
@@ -309,6 +436,36 @@ def main():
     report = {"preset": p.version, "seed": args.seed, "search_seconds": round(elapsed, 3),
               "rounds": history, "colors": colors, "shipped": shipped,
               "optimized": optimized, "holdouts": scores}
+    if args.audit_games:
+        neutrals = sorted(
+            name for name, card in p.cards.items()
+            if card.faction == "Neutral" and not card.is_token
+            and all(name in pools[c] for c in pools)
+        )
+        audit_seed = base_seed + 3 * BLOCK
+        lin_audit = {
+            "games_per_check": args.audit_games,
+            "added_card_ablations": added_card_ablations(judge, shipped, optimized, 1, args.audit_games, audit_seed),
+            "neutral_insertion_sweep": neutral_insertion_sweep(judge, neutrals, optimized, 1, args.audit_games, audit_seed + BLOCK),
+        }
+        show_card_audit("Rust Linear", lin_audit)
+        report["card_audit"] = {"Rust Linear": lin_audit}
+        if args.audit_ffmclin:
+            flagged_added = {(r["deck"], r["card"]) for r in lin_audit["added_card_ablations"] if r["outlier"]}
+            flagged_neutrals = {r["card"] for r in lin_audit["neutral_insertion_sweep"] if r["outlier"]}
+            if flagged_added or flagged_neutrals:
+                print(f"\nConfirming flagged outliers with FastFlatMC-lin ({args.audit_ffmclin} games/check)...", flush=True)
+                ff_audit = {
+                    "games_per_check": args.audit_ffmclin,
+                    "added_card_ablations": added_card_ablations(
+                        judge, shipped, optimized, FASTFLATMC_LIN, args.audit_ffmclin, audit_seed + 2 * BLOCK, only=flagged_added),
+                    "neutral_insertion_sweep": neutral_insertion_sweep(
+                        judge, neutrals, optimized, FASTFLATMC_LIN, args.audit_ffmclin, audit_seed + 3 * BLOCK, only=flagged_neutrals),
+                }
+                show_card_audit("Rust FastFlatMC-lin", ff_audit)
+                report["card_audit"]["Rust FastFlatMC-lin"] = ff_audit
+            else:
+                print("\nNo card-audit outliers flagged for FastFlatMC-lin confirmation.", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"\nSaved lists, accepted swaps, and Rust holdouts: {output}", flush=True)
