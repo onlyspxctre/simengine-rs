@@ -74,11 +74,12 @@ def _edge_preset(printed):
             else:
                 fields.setdefault("card_type", "")
             cards[name] = SnapshotCard(**fields)
-    for name, deck in base.decks.items():
+    decks = {name: deck for name, deck in base.decks.items() if name != "Enrage Legion"}
+    for name, deck in decks.items():
         if missing := deck["cards"].keys() - cards.keys():
             raise ValueError(f"Edge deck {name} contains unavailable cards: {', '.join(sorted(missing))}")
     return replace(base, version=CURRENT_VERSION, summary="Live printed card pool",
-                   cards=cards, names=list(base.decks))
+                   cards=cards, decks=decks, names=list(decks))
 
 
 def _release_number(version):
