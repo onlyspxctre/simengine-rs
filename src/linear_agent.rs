@@ -14,7 +14,7 @@
 
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::action_value;
-use crate::engine::{apply_action_eval, legal_actions};
+use crate::engine::{apply_action_eval, legal_actions_into};
 use crate::state::GameState;
 use crate::types::*;
 
@@ -143,46 +143,59 @@ pub(crate) fn tactical_score(
     // floating mana alone, or for a cast that can't resolve to a live position.
     let mut best = position + prior.min(0.0);
 
-    let casts: Vec<_> = legal_actions(after, pidx)
-        .into_iter()
-        .filter(|action| match *action {
-            Action::PlayCard { hand_idx, .. } | Action::PlayShackling { hand_idx, .. } => {
-                !after.players[pidx].hand[hand_idx].def().is_token
-            }
-            Action::PlayExile { .. } | Action::PlayGraveyard { .. } => true,
-            _ => false,
-        })
-        .filter(|&action| !is_dominated_play(after, pidx, action))
-        .collect();
-    if casts.is_empty() {
-        return best;
+    std::thread_local! {
+        static SCRATCH: std::cell::RefCell<(Vec<Action>, Vec<Action>)> =
+            std::cell::RefCell::new((Vec::with_capacity(24), Vec::with_capacity(24)));
     }
+    SCRATCH.with(|cell| {
+        let (casts_buf, without_buf) = &mut *cell.borrow_mut();
+        legal_actions_into(after, pidx, casts_buf);
+        casts_buf.retain(|&action| {
+            let is_cast = match action {
+                Action::PlayCard { hand_idx, .. } | Action::PlayShackling { hand_idx, .. } => {
+                    !after.players[pidx].hand[hand_idx].def().is_token
+                }
+                Action::PlayExile { .. } | Action::PlayGraveyard { .. } => true,
+                _ => false,
+            };
+            is_cast && !is_dominated_play(after, pidx, action)
+        });
+        if casts_buf.is_empty() {
+            return best;
+        }
 
-    // Compare legal moves on the same post-setup board and hand, so hand
-    // indices, exile costs and targets stay comparable after spending Crystal.
-    let p = &mut after.players[pidx];
-    let boosted = (p.floating_colored, p.floating_neutral);
-    (p.floating_colored, p.floating_neutral) =
-        (mana_before.floating_colored, mana_before.floating_neutral);
-    let without_bonus = legal_actions(after, pidx);
-    let p = &mut after.players[pidx];
-    (p.floating_colored, p.floating_neutral) = boosted;
+        // Compare legal moves on the same post-setup board and hand, so hand
+        // indices, exile costs and targets stay comparable after spending Crystal.
+        let p = &mut after.players[pidx];
+        let boosted = (p.floating_colored, p.floating_neutral);
+        (p.floating_colored, p.floating_neutral) =
+            (mana_before.floating_colored, mana_before.floating_neutral);
+        legal_actions_into(after, pidx, without_buf);
+        let p = &mut after.players[pidx];
+        (p.floating_colored, p.floating_neutral) = boosted;
 
-    for cast in casts.into_iter().filter(|a| !without_bonus.contains(a)) {
-        let mut next = after.clone();
-        apply_action_eval(&mut next, pidx, cast);
-        match next.winner {
-            Some(winner) if winner == pidx => return f32::INFINITY,
-            Some(_) => {} // Never give a setup move credit for a losing follow-up.
-            None => {
-                // Keep the entire line's heuristic adjustment within the same
-                // bound as a single move, rather than rewarding extra actions.
-                let line_prior = (prior + heuristic_prior(after, pidx, cast)) * 0.5;
-                best = best.max(score_with(w, &next, pidx) + line_prior);
+        let mut i = 0;
+        while i < casts_buf.len() {
+            let cast = casts_buf[i];
+            i += 1;
+            if without_buf.contains(&cast) {
+                continue;
+            }
+            let mut next = after.clone();
+            apply_action_eval(&mut next, pidx, cast);
+            match next.winner {
+                Some(winner) if winner == pidx => return f32::INFINITY,
+                Some(_) => {} // Never give a setup move credit for a losing follow-up.
+                None => {
+                    // Keep the entire line's heuristic adjustment within the same
+                    // bound as a single move, rather than rewarding extra actions.
+                    let line_prior = (prior + heuristic_prior(after, pidx, cast)) * 0.5;
+                    best = best.max(score_with(w, &next, pidx) + line_prior);
+                }
             }
         }
-    }
-    best
+        best
+    })
 }
 
 pub struct LinearPolicy {

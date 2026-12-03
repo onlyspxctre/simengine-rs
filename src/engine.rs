@@ -725,11 +725,12 @@ pub(crate) fn draw_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &
 }
 
 fn action_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) {
+    let mut actions = Vec::with_capacity(24);
     for _ in 0..40 {
         if gs.winner.is_some() {
             return;
         }
-        let actions = legal_actions(gs, pidx);
+        legal_actions_into(gs, pidx, &mut actions);
         if actions.len() == 1 {
             // Only Pass available.
             return;
@@ -1122,11 +1123,12 @@ fn card_actions(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
     }
 }
 
-/// Enumerate legal main-phase actions (Pass is always index 0).
-pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
-    let mut out = vec![Action::Pass];
-    if gs.winner.is_some() || !main_window(gs, pidx) { return out; }
-    card_actions(gs, pidx, &mut out);
+/// Enumerate legal main-phase actions into `out` (reusing caller storage; Pass is always index 0).
+pub fn legal_actions_into(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
+    out.clear();
+    out.push(Action::Pass);
+    if gs.winner.is_some() || !main_window(gs, pidx) { return; }
+    card_actions(gs, pidx, out);
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
@@ -1162,6 +1164,12 @@ pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
             _ => {}
         }
     }
+}
+
+/// Enumerate legal main-phase actions (Pass is always index 0).
+pub fn legal_actions(gs: &GameState, pidx: usize) -> Vec<Action> {
+    let mut out = Vec::with_capacity(24);
+    legal_actions_into(gs, pidx, &mut out);
     out
 }
 

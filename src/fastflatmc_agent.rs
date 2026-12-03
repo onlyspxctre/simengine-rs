@@ -130,9 +130,9 @@ impl FastFlatMcPolicy {
         pidx: usize,
         action: Option<Action>,
         cutoff: Option<f32>,
+        lin: &LinearPolicy,
     ) -> f32 {
         let h = HeuristicPolicy;
-        let lin = LinearPolicy::default();
         let total = worlds.len();
         let total_f = total as f32;
         let mut sum_v = 0.0f32;
@@ -151,7 +151,7 @@ impl FastFlatMcPolicy {
                 }
             }
             let mut sim = world.clone();
-            sum_v += self.rollout_value(&mut sim, pidx, action, &h, &lin);
+            sum_v += self.rollout_value(&mut sim, pidx, action, &h, lin);
         }
         sum_v / total_f
     }
@@ -183,26 +183,22 @@ impl FastFlatMcPolicy {
         scored
     }
 
-    fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        if actions.len() <= 1 {
+    fn eval_shortlist(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        actions: &[Action],
+        scored: &[(usize, f32)],
+        base_score: f32,
+        lin: &LinearPolicy,
+    ) -> usize {
+        if scored.is_empty() {
             return 0;
         }
         let base_seed = self.seed
             ^ (gs.turn_number as u64).wrapping_mul(0x9E37)
             ^ ((pidx as u64) << 16)
             ^ (gs.players[pidx].available_total_mana() as u64).wrapping_mul(0x517C_C1B7);
-
-        let lin = LinearPolicy::default();
-        let base_score = if self.linear_rollout {
-            score_with(&lin.weights, gs, pidx)
-        } else {
-            0.01
-        };
-
-        let scored = self.shortlist(gs, pidx, actions, &lin);
-        if scored.is_empty() {
-            return 0;
-        }
 
         let worlds = self.build_worlds(gs, pidx, base_seed);
         let pass_i = actions.iter().position(|a| matches!(a, Action::Pass));
@@ -211,12 +207,12 @@ impl FastFlatMcPolicy {
         if scored[0].1 <= base_score {
             if let Some(pi) = pass_i {
                 let mut best_i = pi;
-                let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None);
+                let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None, lin);
                 if best_wr + self.margin >= 1.0 {
                     return best_i;
                 }
-                for &(i, _) in &scored {
-                    let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin));
+                for &(i, _) in scored {
+                    let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), lin);
                     if wr > best_wr + self.margin {
                         best_wr = wr;
                         best_i = i;
@@ -231,13 +227,13 @@ impl FastFlatMcPolicy {
 
         let top_i = scored[0].0;
         let mut best_i = top_i;
-        let mut best_wr = self.evaluate_worlds(&worlds, pidx, Some(actions[top_i]), None);
+        let mut best_wr = self.evaluate_worlds(&worlds, pidx, Some(actions[top_i]), None, lin);
         if best_wr + self.margin >= 1.0 {
             return best_i;
         }
 
         for &(i, _) in scored.iter().skip(1) {
-            let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin));
+            let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), lin);
             if wr > best_wr + self.margin {
                 best_wr = wr;
                 best_i = i;
@@ -247,12 +243,65 @@ impl FastFlatMcPolicy {
             }
         }
         if let Some(pi) = pass_i {
-            let wr = self.evaluate_worlds(&worlds, pidx, None, Some(best_wr + self.margin));
+            let wr = self.evaluate_worlds(&worlds, pidx, None, Some(best_wr + self.margin), lin);
             if wr > best_wr + self.margin {
                 best_i = pi;
             }
         }
         best_i
+    }
+
+    fn choose_linear_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        if actions.len() <= 1 {
+            return 0;
+        }
+        let lin = LinearPolicy::default();
+        let mut safe_count = 0usize;
+        let mut first_safe = 0usize;
+        let mut scored: Vec<(usize, f32)> = Vec::with_capacity(actions.len());
+        for (i, &act) in actions.iter().enumerate() {
+            if act == Action::Pass {
+                if safe_count == 0 {
+                    first_safe = i;
+                }
+                safe_count += 1;
+                continue;
+            }
+            let mut sim = gs.clone();
+            apply_action_eval(&mut sim, pidx, act);
+            match sim.winner {
+                Some(winner) if winner == pidx => return i,
+                Some(_) => continue,
+                None => {}
+            }
+            if safe_count == 0 {
+                first_safe = i;
+            }
+            safe_count += 1;
+            if !is_dominated_play(gs, pidx, act) {
+                let v = tactical_score(&lin.weights, gs, pidx, act, &mut sim);
+                scored.push((i, v));
+            }
+        }
+        if safe_count <= 1 {
+            return first_safe;
+        }
+        if scored.is_empty() {
+            return first_safe;
+        }
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(self.top_k.max(1));
+        let base_score = score_with(&lin.weights, gs, pidx);
+        self.eval_shortlist(gs, pidx, actions, &scored, base_score, &lin)
+    }
+
+    fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        if actions.len() <= 1 {
+            return 0;
+        }
+        let lin = LinearPolicy::default();
+        let scored = self.shortlist(gs, pidx, actions, &lin);
+        self.eval_shortlist(gs, pidx, actions, &scored, 0.01, &lin)
     }
 }
 
@@ -262,7 +311,11 @@ impl Policy for FastFlatMcPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
+        if self.linear_rollout {
+            self.choose_linear_action(gs, pidx, actions)
+        } else {
+            crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
+        }
     }
 
     fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {

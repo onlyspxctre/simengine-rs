@@ -2167,6 +2167,43 @@ pub(crate) fn with_terminal_guard(
     if actions.len() <= 1 {
         return 0;
     }
+    if actions.len() <= 64 {
+        let mut safe_mask: u64 = 0;
+        let mut safe_count = 0usize;
+        let mut first_safe = 0usize;
+        for (i, &action) in actions.iter().enumerate() {
+            if action != Action::Pass {
+                let mut sim = gs.clone();
+                apply_action_eval(&mut sim, pidx, action);
+                match sim.winner {
+                    Some(winner) if winner == pidx => return i,
+                    Some(_) => continue,
+                    None => {}
+                }
+            }
+            if safe_count == 0 {
+                first_safe = i;
+            }
+            safe_mask |= 1u64 << i;
+            safe_count += 1;
+        }
+        if safe_count == actions.len() {
+            return choose(actions);
+        }
+        if safe_count <= 1 {
+            return first_safe;
+        }
+        let mut safe_idx = Vec::with_capacity(safe_count);
+        let mut candidates = Vec::with_capacity(safe_count);
+        for (i, &action) in actions.iter().enumerate() {
+            if (safe_mask & (1u64 << i)) != 0 {
+                safe_idx.push(i);
+                candidates.push(action);
+            }
+        }
+        return safe_idx[choose(&candidates)];
+    }
+
     let mut safe = Vec::with_capacity(actions.len());
     for (i, &action) in actions.iter().enumerate() {
         if action != Action::Pass {
