@@ -227,6 +227,52 @@ fn overrides_from_dict(
     Ok(out)
 }
 
+/// Enum-dispatched policy wrapper avoiding heap allocation and vtable indirection
+/// at the Python/`play_batch` boundary.
+pub(crate) enum AgentPolicy {
+    Heuristic(HeuristicPolicy),
+    Linear(LinearPolicy),
+    Mcts(MctsPolicy),
+    FlatMc(FlatMcPolicy),
+    FastFlatMc(FastFlatMcPolicy),
+    WideFlatMc(WideFlatMcPolicy),
+    Neural(crate::neural_agent::NeuralPolicy),
+}
+
+macro_rules! delegate_policy {
+    ($self:expr, $method:ident ( $($arg:expr),* )) => {
+        match $self {
+            AgentPolicy::Heuristic(p) => p.$method($($arg),*),
+            AgentPolicy::Linear(p) => p.$method($($arg),*),
+            AgentPolicy::Mcts(p) => p.$method($($arg),*),
+            AgentPolicy::FlatMc(p) => p.$method($($arg),*),
+            AgentPolicy::FastFlatMc(p) => p.$method($($arg),*),
+            AgentPolicy::WideFlatMc(p) => p.$method($($arg),*),
+            AgentPolicy::Neural(p) => p.$method($($arg),*),
+        }
+    };
+}
+
+impl crate::action::Policy for AgentPolicy {
+    fn allows_interrupts(&self) -> bool { delegate_policy!(self, allows_interrupts()) }
+    fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[crate::action::Action]) -> usize { delegate_policy!(self, choose_action(gs, pidx, actions)) }
+    fn reveal_death_ward(&self, gs: &crate::state::GameState, pidx: usize, incoming: i32) -> bool { delegate_policy!(self, reveal_death_ward(gs, pidx, incoming)) }
+    fn outrider_pay(&self, gs: &crate::state::GameState, pidx: usize, cost: i32) -> bool { delegate_policy!(self, outrider_pay(gs, pidx, cost)) }
+    fn mulligan(&self, gs: &crate::state::GameState, pidx: usize) -> Vec<usize> { delegate_policy!(self, mulligan(gs, pidx)) }
+    fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { delegate_policy!(self, discards(gs, pidx, n)) }
+    fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> { delegate_policy!(self, choose_blocks(gs, pidx, attackers)) }
+    fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { delegate_policy!(self, sand_monster(gs, pidx, spell_id)) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { delegate_policy!(self, cast_dispell(gs, pidx, name)) }
+    fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo], before_blockers: bool, actions: &[crate::action::Action]) -> usize { delegate_policy!(self, choose_combat_play(gs, pidx, attackers, before_blockers, actions)) }
+    fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<crate::action::Action> { delegate_policy!(self, respond_to_stack(gs, pidx)) }
+    fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { delegate_policy!(self, predict(gs, pidx, top, is_prophecy)) }
+    fn predict_opponent(&self, gs: &crate::state::GameState, pidx: usize, opp_idx: usize, top: &[crate::state::CardInst]) -> (Vec<usize>, Vec<usize>) { delegate_policy!(self, predict_opponent(gs, pidx, opp_idx, top)) }
+    fn scavenger_mode(&self, gs: &crate::state::GameState, pidx: usize) -> bool { delegate_policy!(self, scavenger_mode(gs, pidx)) }
+    fn sentinel_target(&self, gs: &crate::state::GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> { delegate_policy!(self, sentinel_target(gs, pidx, allow_sleeping)) }
+    fn chained_dragon_target(&self, gs: &crate::state::GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) { delegate_policy!(self, chained_dragon_target(gs, pidx, dmg)) }
+    fn lightning_option(&self, gs: &crate::state::GameState, pidx: usize) -> u8 { delegate_policy!(self, lightning_option(gs, pidx)) }
+}
+
 fn run_one(
     deck0: &[(CardId, i32)],
     color0: Faction,
@@ -243,30 +289,30 @@ fn run_one(
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
     gs.overrides = overrides.clone().into();
     // agent codes: 0 heuristic, 1 linear (optional custom weights), 2 mcts, ...
-    let mk = |code: u8, seed: u64, seat: u8| -> Box<dyn crate::action::Policy> {
+    let mk = |code: u8, seed: u64, seat: u8| -> AgentPolicy {
         match code {
-            1 => Box::new(match lin_w {
+            1 => AgentPolicy::Linear(match lin_w {
                 Some(w) => LinearPolicy { weights: w },
                 None => LinearPolicy::default(),
             }),
-            2 => Box::new(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            3 => Box::new(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            4 => Box::new(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            5 => Box::new(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            6 => Box::new(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            2 => AgentPolicy::Mcts(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            3 => AgentPolicy::FlatMc(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            4 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            5 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            6 => AgentPolicy::WideFlatMc(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             7 => {
                 if let Some(w) = nn_w {
-                    Box::new(crate::neural_agent::NeuralPolicy { weights: std::sync::Arc::clone(w) })
+                    AgentPolicy::Neural(crate::neural_agent::NeuralPolicy { weights: std::sync::Arc::clone(w) })
                 } else {
-                    Box::new(HeuristicPolicy)
+                    AgentPolicy::Heuristic(HeuristicPolicy)
                 }
             }
-            _ => Box::new(HeuristicPolicy),
+            _ => AgentPolicy::Heuristic(HeuristicPolicy),
         }
     };
     let p0 = mk(agent0, seed, 0);
     let p1 = mk(agent1, seed, 1);
-    play_game(&mut gs, p0.as_ref(), p1.as_ref())
+    play_game(&mut gs, &p0, &p1)
 }
 
 /// Batch entrypoint: run N games across all cores. Each task is a tuple

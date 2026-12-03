@@ -563,19 +563,19 @@ pub fn collect_ppo_rollout(
                 }
             } else {
                 let p_nn = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7));
-                let opp: Box<dyn Policy> = match opp_mode {
-                    1 => Box::new(LinearPolicy::default()),
-                    5 => Box::new(FastFlatMcPolicy {
+                let opp = match opp_mode {
+                    1 => crate::AgentPolicy::Linear(LinearPolicy::default()),
+                    5 => crate::AgentPolicy::FastFlatMc(FastFlatMcPolicy {
                         linear_rollout: true,
                         seed: seed.wrapping_mul(13),
                         ..Default::default()
                     }),
-                    _ => Box::new(HeuristicPolicy),
+                    _ => crate::AgentPolicy::Heuristic(HeuristicPolicy),
                 };
                 let w = if ppo_seat == 0 {
-                    play_game(&mut gs, &p_nn, opp.as_ref())
+                    play_game(&mut gs, &p_nn, &opp)
                 } else {
-                    play_game(&mut gs, opp.as_ref(), &p_nn)
+                    play_game(&mut gs, &opp, &p_nn)
                 };
                 let won = w == ppo_seat;
                 if won {

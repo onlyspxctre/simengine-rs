@@ -448,10 +448,10 @@ pub(crate) fn resolve_predict_opponent(
 // --- Turn loop (engine-driven; policy only picks actions) ---
 
 /// Play a full game between two policies; return the winning seat (0/1).
-pub fn play_game(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) -> usize {
-    setup_mulligan(gs, &a0, &a1);
+pub fn play_game<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1) -> usize {
+    setup_mulligan(gs, a0, a1);
     gs.active_player = 0;
-    continue_loop(gs, &a0, &a1, true);
+    continue_loop(gs, a0, a1, true);
     finalize(gs);
     gs.winner.unwrap()
 }
