@@ -136,6 +136,7 @@ impl FastFlatMcPolicy {
         let total = worlds.len();
         let total_f = total as f32;
         let mut sum_v = 0.0f32;
+        let mut sim_buf: Option<GameState> = None;
         for (w, world) in worlds.iter().enumerate() {
             if let Some(thresh) = cutoff {
                 let remaining = total - w;
@@ -150,8 +151,14 @@ impl FastFlatMcPolicy {
                     return -1.0;
                 }
             }
-            let mut sim = world.clone();
-            sum_v += self.rollout_value(&mut sim, pidx, action, &h, lin);
+            let sim = match sim_buf.as_mut() {
+                Some(s) => {
+                    s.copy_from(world);
+                    s
+                }
+                None => sim_buf.insert(world.clone()),
+            };
+            sum_v += self.rollout_value(sim, pidx, action, &h, lin);
         }
         sum_v / total_f
     }
@@ -259,6 +266,7 @@ impl FastFlatMcPolicy {
         let mut safe_count = 0usize;
         let mut first_safe = 0usize;
         let mut scored: Vec<(usize, f32)> = Vec::with_capacity(actions.len());
+        let mut sim_buf: Option<GameState> = None;
         for (i, &act) in actions.iter().enumerate() {
             if act == Action::Pass {
                 if safe_count == 0 {
@@ -267,8 +275,14 @@ impl FastFlatMcPolicy {
                 safe_count += 1;
                 continue;
             }
-            let mut sim = gs.clone();
-            apply_action_eval(&mut sim, pidx, act);
+            let sim = match sim_buf.as_mut() {
+                Some(s) => {
+                    s.copy_from(gs);
+                    s
+                }
+                None => sim_buf.insert(gs.clone()),
+            };
+            apply_action_eval(sim, pidx, act);
             match sim.winner {
                 Some(winner) if winner == pidx => return i,
                 Some(_) => continue,
@@ -279,7 +293,7 @@ impl FastFlatMcPolicy {
             }
             safe_count += 1;
             if !is_dominated_play(gs, pidx, act) {
-                let v = tactical_score(&lin.weights, gs, pidx, act, &mut sim);
+                let v = tactical_score(&lin.weights, gs, pidx, act, sim);
                 scored.push((i, v));
             }
         }

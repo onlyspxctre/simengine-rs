@@ -100,6 +100,13 @@ pub enum Choice {
 /// the agent returns the index of the one to take. No engine mutation by the
 /// agent. A separate method handles the small Category-A choices.
 pub trait Policy {
+    /// Whether this policy can ever cast interrupt spells (Sand Monster /
+    /// Dispell) or stack/combat responses. `NullPolicy` returns `false` so
+    /// one-step evaluation clones can resolve directly without empty windows.
+    fn allows_interrupts(&self) -> bool {
+        true
+    }
+
     /// Pick a main-phase action from the legal set. Return an index into `actions`.
     fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[Action]) -> usize;
 

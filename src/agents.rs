@@ -2171,10 +2171,17 @@ pub(crate) fn with_terminal_guard(
         let mut safe_mask: u64 = 0;
         let mut safe_count = 0usize;
         let mut first_safe = 0usize;
+        let mut sim_buf: Option<GameState> = None;
         for (i, &action) in actions.iter().enumerate() {
             if action != Action::Pass {
-                let mut sim = gs.clone();
-                apply_action_eval(&mut sim, pidx, action);
+                let sim = match sim_buf.as_mut() {
+                    Some(s) => {
+                        s.copy_from(gs);
+                        s
+                    }
+                    None => sim_buf.insert(gs.clone()),
+                };
+                apply_action_eval(sim, pidx, action);
                 match sim.winner {
                     Some(winner) if winner == pidx => return i,
                     Some(_) => continue,

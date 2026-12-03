@@ -5,7 +5,7 @@
 //! hooks (trait-based), never by name-matching in the control flow.
 
 use crate::action::{Action, AttackerInfo, ExileCost, Policy};
-use crate::registry::{card_def, card_hooks, TargetInfo};
+use crate::registry::{card_def, card_hooks, known_cards, TargetInfo};
 use crate::state::*;
 use crate::types::*;
 
@@ -908,12 +908,17 @@ fn main_window(gs: &GameState, pidx: usize) -> bool {
 /// Timing for a proposed cast, including card-specific overrides. Only spells
 /// are affected by Shifting Entropy; Timeline Remnant covers all plays.
 pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
-    let d = card_def(id);
-    if gs.winner.is_some() || matches!(d.name, "Sand Monster" | "Dispell" | "Counterspell") {
+    let kn = known_cards();
+    if gs.winner.is_some()
+        || Some(id) == kn.sand_monster
+        || Some(id) == kn.dispell
+        || Some(id) == kn.counterspell
+    {
         return None; // dedicated interrupt paths, not ordinary casts
     }
+    let d = card_def(id);
     let base = gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| {
-        if d.name == "Flash of Knowledge" && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
+        if Some(id) == kn.flash_of_knowledge && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
             2
         } else {
             speed_code(d.speed)
@@ -926,7 +931,7 @@ pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Optio
     } else {
         base
     };
-    if d.name == "Alpha Defender" && (!gs.in_attack_step || speed != 2) {
+    if Some(id) == kn.alpha_defender && (!gs.in_attack_step || speed != 2) {
         return None;
     }
     let legal = match speed {
@@ -940,13 +945,23 @@ pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Optio
 
 pub(crate) fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: u8) -> Option<(i32, i32)> {
     let cost = gs.card_cost(pidx, id);
-    match (card_def(id).name, alt_mode) {
-        ("Displaced Warrior", 1) => Some((1, 0)),
-        ("Greedy Goblin", 2) => Some((cost.0, cost.1 + 1)),
-        ("Flash of Knowledge", 0) if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() => Some((1, 0)),
-        ("Flash of Knowledge", 0) if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player => Some((2, 0)),
-        (_, 0) => Some(cost),
-        _ => None,
+    let kn = known_cards();
+    if alt_mode == 1 && Some(id) == kn.displaced_warrior {
+        Some((1, 0))
+    } else if alt_mode == 2 && Some(id) == kn.greedy_goblin {
+        Some((cost.0, cost.1 + 1))
+    } else if alt_mode == 0 {
+        if Some(id) == kn.flash_of_knowledge {
+            if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
+                return Some((1, 0));
+            }
+            if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player {
+                return Some((2, 0));
+            }
+        }
+        Some(cost)
+    } else {
+        None
     }
 }
 
@@ -1131,8 +1146,9 @@ pub fn legal_actions_into(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
     card_actions(gs, pidx, out);
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
+    let kn = known_cards();
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
-    let can_hero = p.weapon.as_ref().map(|w| w.name() == "Kingslayer" || p.hero_attacks_this_turn == 0).unwrap_or(false);
+    let can_hero = p.weapon.as_ref().map(|w| Some(w.id) == kn.kingslayer || p.hero_attacks_this_turn == 0).unwrap_or(false);
     if any_attacker || can_hero {
         out.push(Action::Attack { attacker_set: 0 });
     }
@@ -1152,16 +1168,13 @@ pub fn legal_actions_into(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
         if pt.is_asleep() || pt.tapped {
             continue;
         }
-        match pt.name() {
-            "Scarlet Defect" | "Farmer of the Prairie" | "Chromatic Golem" => {
+        let pid = Some(pt.id);
+        if pid == kn.scarlet_defect || pid == kn.farmer_of_the_prairie || pid == kn.chromatic_golem {
+            out.push(Action::ActivateAbility { patron_uid: pt.uid });
+        } else if pid == kn.fruit_of_eternality {
+            if gs.players[pidx].vitality < gs.flags.hero_heal_cap {
                 out.push(Action::ActivateAbility { patron_uid: pt.uid });
             }
-            "Fruit of Eternality" => {
-                if gs.players[pidx].vitality < gs.flags.hero_heal_cap {
-                    out.push(Action::ActivateAbility { patron_uid: pt.uid });
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -1208,7 +1221,7 @@ fn hero_attack_patron(
         _ => return,
     };
     let w = gs.players[atk].weapon.as_ref().unwrap();
-    let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.name() == "Sand Spear");
+    let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), Some(w.id) == known_cards().sand_spear);
     let info = AttackerInfo { uid: 0, is_hero: true, attack: w_atk, keywords: w.def().keywords.0, vitality: 0, blocker_uid: Some(target_uid) };
     gs.players[atk].hero_attacks_this_turn += 1;
     gs.in_attack_step = true;
@@ -1267,25 +1280,21 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
     if gs.players[p].board[i].is_asleep() || gs.players[p].board[i].tapped {
         return;
     }
-    match gs.players[p].board[i].name() {
-        "Scarlet Defect" => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_colored += 1;
-            gs.destroy_patron(p, i);
-        }
-        "Farmer of the Prairie" => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_neutral += 1;
-        }
-        "Chromatic Golem" => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_colored += 1;
-        }
-        "Fruit of Eternality" => {
-            gs.players[p].board[i].tapped = true;
-            gs.heal_hero(pidx, 3);
-        }
-        _ => {}
+    let pid = Some(gs.players[p].board[i].id);
+    let kn = known_cards();
+    if pid == kn.scarlet_defect {
+        gs.players[p].board[i].tapped = true;
+        gs.players[pidx].floating_colored += 1;
+        gs.destroy_patron(p, i);
+    } else if pid == kn.farmer_of_the_prairie {
+        gs.players[p].board[i].tapped = true;
+        gs.players[pidx].floating_neutral += 1;
+    } else if pid == kn.chromatic_golem {
+        gs.players[p].board[i].tapped = true;
+        gs.players[pidx].floating_colored += 1;
+    } else if pid == kn.fruit_of_eternality {
+        gs.players[p].board[i].tapped = true;
+        gs.heal_hero(pidx, 3);
     }
 }
 
@@ -1294,6 +1303,9 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
 fn combat_window(
     gs: &mut GameState, atk: usize, attackers: &[AttackerInfo], before_blockers: bool, a0: &dyn Policy, a1: &dyn Policy,
 ) -> bool {
+    if !a0.allows_interrupts() && !a1.allows_interrupts() {
+        return false;
+    }
     let mut acted = false;
     let def = 1 - atk;
     let mut actions = Vec::new();
@@ -1684,6 +1696,10 @@ fn check_sand_monster(
     a0: &dyn Policy,
     a1: &dyn Policy,
 ) -> bool {
+    let opp_p = if opp == 0 { a0 } else { a1 };
+    if !opp_p.allows_interrupts() {
+        return false;
+    }
     // Sand Monster cannot negate a token spell (Prismatic Crystal).
     if card_def(spell_id).is_token {
         return false;
@@ -1693,7 +1709,7 @@ fn check_sand_monster(
     if gs.has_timeline_remnant(1 - opp) {
         return false;
     }
-    let sm_id = match crate::registry::id_by_name("Sand Monster") {
+    let sm_id = match known_cards().sand_monster {
         Some(x) => x,
         None => return false,
     };
@@ -1706,8 +1722,7 @@ fn check_sand_monster(
     if !gs.can_pay(opp, col, gray) {
         return false;
     }
-    let want = if opp == 0 { a0.sand_monster(gs, opp, spell_id) } else { a1.sand_monster(gs, opp, spell_id) };
-    if !want {
+    if !opp_p.sand_monster(gs, opp, spell_id) {
         return false;
     }
     gs.pay_cost(opp, col, gray);
@@ -1730,7 +1745,11 @@ fn check_dispell(
     a0: &dyn Policy,
     a1: &dyn Policy,
 ) -> bool {
-    let disp_id = match crate::registry::id_by_name("Dispell") {
+    let opp_p = if opp == 0 { a0 } else { a1 };
+    if !opp_p.allows_interrupts() {
+        return false;
+    }
+    let disp_id = match known_cards().dispell {
         Some(x) => x,
         None => return false,
     };
@@ -1747,8 +1766,7 @@ fn check_dispell(
         return false;
     }
     let name = card_def(perm_id).name;
-    let want = if opp == 0 { a0.cast_dispell(gs, opp, name) } else { a1.cast_dispell(gs, opp, name) };
-    if !want {
+    if !opp_p.cast_dispell(gs, opp, name) {
         return false;
     }
     gs.pay_cost(opp, col, gray);
@@ -1799,9 +1817,15 @@ fn push_card_and_maybe_resolve(
     a0: &dyn Policy,
     a1: &dyn Policy,
 ) {
+    let both_silent = !a0.allows_interrupts() && !a1.allows_interrupts();
     let was_empty = gs.stack.is_empty();
+    if was_empty && !gs.in_attack_step && both_silent {
+        resolve_stack_item(gs, item, a0, a1);
+        gs.check_deaths();
+        return;
+    }
     gs.stack.push(item);
-    if open_window {
+    if open_window && !both_silent {
         open_response_window(gs, pidx, a0, a1);
     }
     if was_empty && !gs.in_attack_step {
@@ -1869,7 +1893,8 @@ fn finish_card_cast(
 ) {
     let d = c.def();
     if d.kind == Kind::Spell && d.card_type.contains("Corrupt") {
-        for pt in gs.players[pidx].board.iter_mut().filter(|p| p.name() == "Manaborn Centipede" && !p.is_asleep()) {
+        let mc_id = known_cards().manaborn_centipede;
+        for pt in gs.players[pidx].board.iter_mut().filter(|p| Some(p.id) == mc_id && !p.is_asleep()) {
             pt.plus_counters += 1;
             pt.max_vitality += 1;
             pt.vitality += 1;
@@ -2148,6 +2173,7 @@ pub(crate) fn should_send_attacker(
 /// Blocks sensibly (so combat resolves realistically) but never responds/interrupts.
 struct NullPolicy;
 impl Policy for NullPolicy {
+    fn allows_interrupts(&self) -> bool { false }
     fn choose_action(&self, _gs: &GameState, _p: usize, _a: &[Action]) -> usize { 0 }
     fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> {
         crate::agents::heuristic_block_plan(gs, pidx, attackers)

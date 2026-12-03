@@ -4,7 +4,7 @@
 //! lives behind the `Card` trait (see `card.rs`); this module is the state the
 //! hooks operate over and the turn/combat/stack driver.
 
-use crate::registry::card_def;
+use crate::registry::{card_def, known_cards};
 use crate::types::*;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -32,6 +32,12 @@ impl<T> CowVec<T> {
     }
     pub fn from_vec(v: Vec<T>) -> Self {
         Self(Arc::new(v))
+    }
+    #[inline]
+    pub fn copy_from(&mut self, src: &Self) {
+        if !Arc::ptr_eq(&self.0, &src.0) {
+            self.0 = Arc::clone(&src.0);
+        }
     }
 }
 
@@ -119,7 +125,7 @@ impl Patron {
 
     pub fn current_attack(&self, gs: &GameState) -> i32 {
         // Omega Defender: attack = spells in controller's graveyard + counters.
-        if self.name() == "Omega Defender" {
+        if Some(self.id) == known_cards().omega_defender {
             let spells = gs.players[self.controller]
                 .graveyard
                 .iter()
@@ -136,7 +142,7 @@ impl Patron {
             return 0;
         }
         let mut mask = self.def().keywords.0 | self.temp_keywords | self.kw_add;
-        if self.name() == "Wartorn Barbarian" {
+        if Some(self.id) == known_cards().wartorn_barbarian {
             if self.plus_counters >= 1 {
                 mask |= Keywords::HASTE;
             }
@@ -265,6 +271,51 @@ impl Player {
     }
     pub fn available_total_mana(&self) -> i32 {
         self.untapped_sources() + self.floating_colored + self.floating_neutral
+    }
+
+    pub fn copy_from(&mut self, src: &Self) {
+        let Player {
+            idx,
+            color,
+            vitality,
+            main_deck,
+            source_deck_remaining,
+            sources_total,
+            sources_tapped,
+            floating_colored,
+            floating_neutral,
+            hand,
+            graveyard,
+            exile,
+            playable_exile,
+            board,
+            weapon,
+            hero_tapped,
+            hero_attacks_this_turn,
+            nodes,
+            runes,
+            skip_next_draw,
+        } = src;
+        self.idx = *idx;
+        self.color = *color;
+        self.vitality = *vitality;
+        self.main_deck.copy_from(main_deck);
+        self.source_deck_remaining = *source_deck_remaining;
+        self.sources_total = *sources_total;
+        self.sources_tapped = *sources_tapped;
+        self.floating_colored = *floating_colored;
+        self.floating_neutral = *floating_neutral;
+        self.hand.clone_from(hand);
+        self.graveyard.copy_from(graveyard);
+        self.exile.copy_from(exile);
+        self.playable_exile.clone_from(playable_exile);
+        self.board.clone_from(board);
+        self.weapon.clone_from(weapon);
+        self.hero_tapped = *hero_tapped;
+        self.hero_attacks_this_turn = *hero_attacks_this_turn;
+        self.nodes.clone_from(nodes);
+        self.runes.clone_from(runes);
+        self.skip_next_draw = *skip_next_draw;
     }
 }
 
@@ -421,12 +472,16 @@ impl GameState {
     }
 
     pub fn hardened_amount(&self) -> i32 {
+        if self.players[0].nodes.is_empty() && self.players[1].nodes.is_empty() {
+            return 0;
+        }
         // Godrays node (either player) grants Hardened(X) to everything.
+        let gr_id = known_cards().godrays;
         let gr = self.players[0]
             .nodes
             .iter()
             .chain(self.players[1].nodes.iter())
-            .any(|n| n.name() == "The Godrays");
+            .any(|n| Some(n.id) == gr_id);
         if gr {
             self.flags.godrays_hardened
         } else {
@@ -435,14 +490,20 @@ impl GameState {
     }
 
     pub fn has_timeline_remnant(&self, pidx: usize) -> bool {
+        let tr_id = known_cards().timeline_remnant;
         self.players[pidx]
             .board
             .iter()
-            .any(|p| p.name() == "Timeline Remnant" && !p.is_asleep())
+            .any(|p| Some(p.id) == tr_id && !p.is_asleep())
     }
 
     pub fn count_shifting_entropy(&self, pidx: usize) -> i32 {
-        self.players[pidx].nodes.iter().filter(|n| n.name() == "Shifting Entropy").count() as i32
+        let nodes = &self.players[pidx].nodes;
+        if nodes.is_empty() {
+            return 0;
+        }
+        let se_id = known_cards().shifting_entropy;
+        nodes.iter().filter(|n| Some(n.id) == se_id).count() as i32
     }
 
     /// Effective speed of a spell cast by `pidx` with the given base speed,
@@ -475,6 +536,40 @@ impl GameState {
             }
         }
         None
+    }
+
+    pub fn copy_from(&mut self, src: &Self) {
+        let GameState {
+            players,
+            flags,
+            rng,
+            next_uid,
+            active_player,
+            turn_number,
+            in_attack_step,
+            winner,
+            arena,
+            grim_reaper_bonus,
+            skip_opponent_turn_owner,
+            stack,
+            overrides,
+        } = src;
+        self.players[0].copy_from(&players[0]);
+        self.players[1].copy_from(&players[1]);
+        self.flags = *flags;
+        self.rng = rng.clone();
+        self.next_uid = *next_uid;
+        self.active_player = *active_player;
+        self.turn_number = *turn_number;
+        self.in_attack_step = *in_attack_step;
+        self.winner = *winner;
+        self.arena.clone_from(arena);
+        self.grim_reaper_bonus = *grim_reaper_bonus;
+        self.skip_opponent_turn_owner = *skip_opponent_turn_owner;
+        self.stack.clone_from(stack);
+        if !Arc::ptr_eq(&self.overrides, overrides) {
+            self.overrides = Arc::clone(overrides);
+        }
     }
 }
 

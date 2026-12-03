@@ -97,7 +97,7 @@ pub(crate) fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
 
 pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
     if let Action::PlayCard { hand_idx, .. } = act {
-        if gs.players[pidx].hand[hand_idx].name() == "Eclipse the Sun" {
+        if Some(gs.players[pidx].hand[hand_idx].id) == crate::registry::known_cards().eclipse_the_sun {
             return !gs.players[pidx].board.iter().any(|pt| pt.is_asleep());
         }
     }
@@ -130,7 +130,7 @@ pub(crate) fn tactical_score(
     let prior = heuristic_prior(gs, pidx, act);
     let is_setup = match act {
         Action::PlayCard { hand_idx, .. } => {
-            gs.players[pidx].hand[hand_idx].name() == "Prismatic Crystal"
+            Some(gs.players[pidx].hand[hand_idx].id) == crate::registry::known_cards().prismatic_crystal
         }
         Action::ActivateAbility { .. } => true,
         _ => false,
@@ -144,11 +144,11 @@ pub(crate) fn tactical_score(
     let mut best = position + prior.min(0.0);
 
     std::thread_local! {
-        static SCRATCH: std::cell::RefCell<(Vec<Action>, Vec<Action>)> =
-            std::cell::RefCell::new((Vec::with_capacity(24), Vec::with_capacity(24)));
+        static SCRATCH: std::cell::RefCell<(Vec<Action>, Vec<Action>, Option<GameState>)> =
+            std::cell::RefCell::new((Vec::with_capacity(24), Vec::with_capacity(24), None));
     }
     SCRATCH.with(|cell| {
-        let (casts_buf, without_buf) = &mut *cell.borrow_mut();
+        let (casts_buf, without_buf, next_buf) = &mut *cell.borrow_mut();
         legal_actions_into(after, pidx, casts_buf);
         casts_buf.retain(|&action| {
             let is_cast = match action {
@@ -181,8 +181,14 @@ pub(crate) fn tactical_score(
             if without_buf.contains(&cast) {
                 continue;
             }
-            let mut next = after.clone();
-            apply_action_eval(&mut next, pidx, cast);
+            let next = match next_buf.as_mut() {
+                Some(s) => {
+                    s.copy_from(after);
+                    s
+                }
+                None => next_buf.insert(after.clone()),
+            };
+            apply_action_eval(next, pidx, cast);
             match next.winner {
                 Some(winner) if winner == pidx => return f32::INFINITY,
                 Some(_) => {} // Never give a setup move credit for a losing follow-up.
@@ -190,7 +196,7 @@ pub(crate) fn tactical_score(
                     // Keep the entire line's heuristic adjustment within the same
                     // bound as a single move, rather than rewarding extra actions.
                     let line_prior = (prior + heuristic_prior(after, pidx, cast)) * 0.5;
-                    best = best.max(score_with(w, &next, pidx) + line_prior);
+                    best = best.max(score_with(w, next, pidx) + line_prior);
                 }
             }
         }
@@ -214,31 +220,43 @@ impl Policy for LinearPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        std::thread_local! {
+            static LIN_SIM: std::cell::RefCell<Option<GameState>> = std::cell::RefCell::new(None);
+        }
         // Value of passing (the current state) as the baseline.
         let base = score_with(&self.weights, gs, pidx);
-        let mut best_i = 0usize;
-        let mut best_v = base;
-        for (i, act) in actions.iter().enumerate() {
-            if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
-                continue;
+        LIN_SIM.with(|cell| {
+            let mut sim_opt = cell.borrow_mut();
+            let mut best_i = 0usize;
+            let mut best_v = base;
+            for (i, act) in actions.iter().enumerate() {
+                if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
+                    continue;
+                }
+                // Apply the root action before scoring the position or setup line.
+                let sim = match sim_opt.as_mut() {
+                    Some(s) => {
+                        s.copy_from(gs);
+                        s
+                    }
+                    None => sim_opt.insert(gs.clone()),
+                };
+                apply_action_eval(sim, pidx, *act);
+                // The feature model compares positions, not finished games. In
+                // particular, slumbering a threat cannot outweigh losing our hero.
+                match sim.winner {
+                    Some(winner) if winner == pidx => return i,
+                    Some(_) => continue,
+                    None => {}
+                }
+                let v = tactical_score(&self.weights, gs, pidx, *act, sim);
+                if v > best_v {
+                    best_v = v;
+                    best_i = i;
+                }
             }
-            // Apply the root action before scoring the position or setup line.
-            let mut sim = gs.clone();
-            apply_action_eval(&mut sim, pidx, *act);
-            // The feature model compares positions, not finished games. In
-            // particular, slumbering a threat cannot outweigh losing our hero.
-            match sim.winner {
-                Some(winner) if winner == pidx => return i,
-                Some(_) => continue,
-                None => {}
-            }
-            let v = tactical_score(&self.weights, gs, pidx, *act, &mut sim);
-            if v > best_v {
-                best_v = v;
-                best_i = i;
-            }
-        }
-        best_i
+            best_i
+        })
     }
 
     // Reuse the heuristic's competent blocking + interrupt behavior as the

@@ -95,3 +95,57 @@ pub fn id_by_name(name: &str) -> Option<CardId> {
         .position(|e| e.def.name == name)
         .map(|i| i as CardId)
 }
+
+/// Cached integer IDs for hot-path card identity checks (avoids runtime string comparisons).
+pub(crate) struct KnownCards {
+    pub omega_defender: Option<CardId>,
+    pub wartorn_barbarian: Option<CardId>,
+    pub godrays: Option<CardId>,
+    pub timeline_remnant: Option<CardId>,
+    pub shifting_entropy: Option<CardId>,
+    pub sand_monster: Option<CardId>,
+    pub dispell: Option<CardId>,
+    pub counterspell: Option<CardId>,
+    pub flash_of_knowledge: Option<CardId>,
+    pub alpha_defender: Option<CardId>,
+    pub displaced_warrior: Option<CardId>,
+    pub greedy_goblin: Option<CardId>,
+    pub kingslayer: Option<CardId>,
+    pub scarlet_defect: Option<CardId>,
+    pub farmer_of_the_prairie: Option<CardId>,
+    pub chromatic_golem: Option<CardId>,
+    pub fruit_of_eternality: Option<CardId>,
+    pub sand_spear: Option<CardId>,
+    pub manaborn_centipede: Option<CardId>,
+    pub eclipse_the_sun: Option<CardId>,
+    pub prismatic_crystal: Option<CardId>,
+}
+
+static KNOWN_CARDS: std::sync::OnceLock<KnownCards> = std::sync::OnceLock::new();
+
+#[inline]
+pub(crate) fn known_cards() -> &'static KnownCards {
+    KNOWN_CARDS.get_or_init(|| KnownCards {
+        omega_defender: id_by_name("Omega Defender"),
+        wartorn_barbarian: id_by_name("Wartorn Barbarian"),
+        godrays: id_by_name("The Godrays"),
+        timeline_remnant: id_by_name("Timeline Remnant"),
+        shifting_entropy: id_by_name("Shifting Entropy"),
+        sand_monster: id_by_name("Sand Monster"),
+        dispell: id_by_name("Dispell"),
+        counterspell: id_by_name("Counterspell"),
+        flash_of_knowledge: id_by_name("Flash of Knowledge"),
+        alpha_defender: id_by_name("Alpha Defender"),
+        displaced_warrior: id_by_name("Displaced Warrior"),
+        greedy_goblin: id_by_name("Greedy Goblin"),
+        kingslayer: id_by_name("Kingslayer"),
+        scarlet_defect: id_by_name("Scarlet Defect"),
+        farmer_of_the_prairie: id_by_name("Farmer of the Prairie"),
+        chromatic_golem: id_by_name("Chromatic Golem"),
+        fruit_of_eternality: id_by_name("Fruit of Eternality"),
+        sand_spear: id_by_name("Sand Spear"),
+        manaborn_centipede: id_by_name("Manaborn Centipede"),
+        eclipse_the_sun: id_by_name("Eclipse the Sun"),
+        prismatic_crystal: id_by_name("Prismatic Crystal"),
+    })
+}
