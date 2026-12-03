@@ -143,14 +143,14 @@ def rates(judge, name, cards, field, agents, n, seed):
     }
 
 
-def average(scores):
+def average(scores, weights=JUDGE_WEIGHTS):
     if len(scores) == 1:
         return next(iter(scores.values()))
-    total_w = sum(JUDGE_WEIGHTS[k] for k in scores)
-    return sum(v * JUDGE_WEIGHTS[k] for k, v in scores.items()) / total_w
+    total_w = sum(weights[k] for k in scores)
+    return sum(v * weights[k] for k, v in scores.items()) / total_w
 
 
-def search(judge, shipped, colors, pools, seconds, max_rounds, seed, *, cores=None, max_overlap=30):
+def search(judge, shipped, colors, pools, seconds, max_rounds, seed, *, cores=None, max_overlap=30, search_ffmclin=0):
     current = shipped.copy()
     previous = shipped
     history = []
@@ -207,6 +207,16 @@ def search(judge, shipped, colors, pools, seconds, max_rounds, seed, *, cores=No
                 best = rates(judge, name, deck, archive, JUDGES, 768, search_seed + 2 * BLOCK)
                 gains = {AGENT_NAMES[a]: 100 * (best[a] - base[a]) for a in JUDGES}
                 if average(gains) >= 1.0 and min(gains.values()) >= -2.0:
+                    if search_ffmclin:
+                        check_time()
+                        mc_base = rates(judge, name, baseline, archive, (FASTFLATMC_LIN,), search_ffmclin, search_seed + 2 * BLOCK)
+                        check_time()
+                        mc_best = rates(judge, name, deck, archive, (FASTFLATMC_LIN,), search_ffmclin, search_seed + 2 * BLOCK)
+                        mc_gain = 100 * (mc_best[FASTFLATMC_LIN] - mc_base[FASTFLATMC_LIN])
+                        gains[AGENT_NAMES[FASTFLATMC_LIN]] = mc_gain
+                        if mc_gain < 0.0:
+                            print(f"  [vetoed by FastFlatMC-lin] {name}: −{cut} / +{add} ({mc_gain:+.1f}pp)", flush=True)
+                            continue
                     updates[name] = (deck, {"cut": cut, "add": add, "gain_pp": gains})
         except TimeoutError:
             print(f"Time budget reached; discarded incomplete round {rnd}.", flush=True)
@@ -220,7 +230,7 @@ def search(judge, shipped, colors, pools, seconds, max_rounds, seed, *, cores=No
         history.append({"round": rnd, "changes": changes})
         print(f"Round {rnd} ({time.monotonic() - start:.1f}s):", flush=True)
         for name, change in changes.items():
-            gain = average(change['gain_pp'])
+            gain = average({k: v for k, v in change['gain_pp'].items() if k in JUDGE_WEIGHTS})
             print(f"  {name}: −{change['cut']} / +{change['add']} ({gain:+.1f}pp vs frozen field)", flush=True)
     return current, history, time.monotonic() - start
 
@@ -488,6 +498,8 @@ def main():
                     help="audit 1 copy of every card in each optimized deck instead of only newly added cards")
     ap.add_argument("--audit-ffmclin", type=int, default=0,
                     help="optional FastFlatMC-lin games per check on flagged card-audit outliers")
+    ap.add_argument("--search-ffmclin", type=int, default=0,
+                    help="optional FastFlatMC-lin games per pairing as a confirmation veto gate (>= 0.0pp) on each round's finalist")
     ap.add_argument("--max-overlap", type=int, default=30,
                     help="max shared cards between same-faction decks during search (0 to disable)")
     ap.add_argument("--cores", type=Path,
@@ -499,7 +511,7 @@ def main():
         ap.error("use a positive time budget or a round cap (1–1000)")
     if not 0 <= args.seed < 2**32:
         ap.error("--seed must be a nonnegative 32-bit integer")
-    for n in (args.holdout_games, args.python_games or 2, args.audit_games or 2, args.audit_ffmclin or 2):
+    for n in (args.holdout_games, args.python_games or 2, args.audit_games or 2, args.audit_ffmclin or 2, args.search_ffmclin or 2):
         if not 2 <= n <= 99_998 or n % 2:
             ap.error("game counts must be positive even numbers below 100,000 (or 0 to skip optional checks)")
 
@@ -520,7 +532,7 @@ def main():
     print(f"{p.version}: {', '.join(shipped)} | {args.seconds:g}s search budget", flush=True)
     optimized, history, elapsed = search(
         judge, shipped, colors, pools, args.seconds, args.rounds, args.seed,
-        cores=cores, max_overlap=args.max_overlap,
+        cores=cores, max_overlap=args.max_overlap, search_ffmclin=args.search_ffmclin,
     )
     print(f"Search finished in {elapsed:.1f}s, {len(history)} completed rounds with accepted swaps.", flush=True)
     for name, cards in optimized.items():
