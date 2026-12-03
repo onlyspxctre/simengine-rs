@@ -269,6 +269,26 @@ pub trait Policy {
     }
 }
 
+impl Policy for &dyn Policy {
+    fn allows_interrupts(&self) -> bool { (**self).allows_interrupts() }
+    fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[Action]) -> usize { (**self).choose_action(gs, pidx, actions) }
+    fn reveal_death_ward(&self, gs: &crate::state::GameState, pidx: usize, incoming: i32) -> bool { (**self).reveal_death_ward(gs, pidx, incoming) }
+    fn outrider_pay(&self, gs: &crate::state::GameState, pidx: usize, cost: i32) -> bool { (**self).outrider_pay(gs, pidx, cost) }
+    fn mulligan(&self, gs: &crate::state::GameState, pidx: usize) -> Vec<usize> { (**self).mulligan(gs, pidx) }
+    fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { (**self).discards(gs, pidx, n) }
+    fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> { (**self).choose_blocks(gs, pidx, attackers) }
+    fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { (**self).sand_monster(gs, pidx, spell_id) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { (**self).cast_dispell(gs, pidx, name) }
+    fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize { (**self).choose_combat_play(gs, pidx, attackers, before_blockers, actions) }
+    fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<Action> { (**self).respond_to_stack(gs, pidx) }
+    fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { (**self).predict(gs, pidx, top, is_prophecy) }
+    fn predict_opponent(&self, gs: &crate::state::GameState, pidx: usize, opp_idx: usize, top: &[crate::state::CardInst]) -> (Vec<usize>, Vec<usize>) { (**self).predict_opponent(gs, pidx, opp_idx, top) }
+    fn scavenger_mode(&self, gs: &crate::state::GameState, pidx: usize) -> bool { (**self).scavenger_mode(gs, pidx) }
+    fn sentinel_target(&self, gs: &crate::state::GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> { (**self).sentinel_target(gs, pidx, allow_sleeping) }
+    fn chained_dragon_target(&self, gs: &crate::state::GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) { (**self).chained_dragon_target(gs, pidx, dmg) }
+    fn lightning_option(&self, gs: &crate::state::GameState, pidx: usize) -> u8 { (**self).lightning_option(gs, pidx) }
+}
+
 /// Lightweight attacker descriptor passed to the defender's block decision.
 #[derive(Clone, Copy)]
 pub struct AttackerInfo {
