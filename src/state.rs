@@ -422,6 +422,8 @@ pub struct GameState {
     pub grim_reaper_bonus: i32,
     pub skip_opponent_turn_owner: Option<usize>,
     pub stack: Vec<StackItem>,
+    /// Cast speed (0=Slow, 1=Fast, 2=Instant) of the stack item currently resolving.
+    pub resolving_cast_speed: u8,
     /// Per-game card stat/keyword/speed overrides (for historical presets like
     /// v1 that change card power). Keyed by CardId. Empty = use registry defaults.
     pub overrides: Arc<std::collections::HashMap<CardId, CardOverride>>,
@@ -455,6 +457,7 @@ pub struct StackItem {
     pub target_kind: u8,
     pub mode: u8,
     pub alt_mode: u8,
+    pub cast_speed: u8,
     pub extra_targets: [u32; 2],
 }
 
@@ -549,6 +552,7 @@ impl GameState {
             grim_reaper_bonus,
             skip_opponent_turn_owner,
             stack,
+            resolving_cast_speed,
             overrides,
         } = src;
         self.players[0].copy_from(&players[0]);
@@ -564,6 +568,7 @@ impl GameState {
         self.grim_reaper_bonus = *grim_reaper_bonus;
         self.skip_opponent_turn_owner = *skip_opponent_turn_owner;
         self.stack.clone_from(stack);
+        self.resolving_cast_speed = *resolving_cast_speed;
         if !Arc::ptr_eq(&self.overrides, overrides) {
             self.overrides = Arc::clone(overrides);
         }

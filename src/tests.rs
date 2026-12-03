@@ -1476,4 +1476,45 @@ mod rules {
         assert_eq!(gs.players[0].board[0].vitality, 2);
         assert_eq!(gs.players[1].vitality, p1_vit_before);
     }
+
+    #[test]
+    fn fossilize_destroys_slumbered_spellguard_patron_and_heals_only_at_fast_speed() {
+        let mut gs = dummy();
+        gs.players[0].vitality = 20;
+        // Awake Timeless Champion cannot be targeted by Fossilize; sleeping one can (Slumber suppresses Spellguard).
+        let uid1 = place(&mut gs, 1, "Timeless Champion", 6, 6, 0, false);
+        give(&mut gs, 0, "Fossilize");
+        let f1_idx = gs.players[0].hand.len() - 1;
+        let acts_awake = legal_actions(&gs, 0);
+        assert!(!acts_awake.iter().any(|a| matches!(a, Action::PlayCard { hand_idx, .. } if *hand_idx == f1_idx)));
+
+        gs.grant_slumber(1, uid1, 2);
+        let cast1 = legal_actions(&gs, 0)
+            .into_iter()
+            .find(|a| matches!(a, Action::PlayCard { hand_idx, target_uid, .. } if *hand_idx == f1_idx && *target_uid == uid1))
+            .expect("Fossilize should target sleeping Timeless Champion");
+        apply_action(&mut gs, 0, cast1, &NoResp, &NoResp);
+        assert!(gs.players[1].board.is_empty());
+        assert_eq!(gs.players[0].vitality, 20); // Slow speed -> no +5 heal
+
+        // With Shifting Entropy active for P0, Fossilize casts at Fast speed (1) -> restores 5 vitality.
+        give(&mut gs, 0, "Shifting Entropy");
+        let se_idx = gs.players[0].hand.len() - 1;
+        let cast_se = legal_actions(&gs, 0)
+            .into_iter()
+            .find(|a| matches!(a, Action::PlayCard { hand_idx, .. } if *hand_idx == se_idx))
+            .unwrap();
+        apply_action(&mut gs, 0, cast_se, &NoResp, &NoResp);
+
+        let uid2 = place(&mut gs, 1, "Timeless Champion", 6, 6, 2, false);
+        give(&mut gs, 0, "Fossilize");
+        let f2_idx = gs.players[0].hand.len() - 1;
+        let cast2 = legal_actions(&gs, 0)
+            .into_iter()
+            .find(|a| matches!(a, Action::PlayCard { hand_idx, target_uid, .. } if *hand_idx == f2_idx && *target_uid == uid2))
+            .expect("Fast Fossilize should target sleeping Timeless Champion");
+        apply_action(&mut gs, 0, cast2, &NoResp, &NoResp);
+        assert!(gs.players[1].board.is_empty());
+        assert_eq!(gs.players[0].vitality, 25);
+    }
 }

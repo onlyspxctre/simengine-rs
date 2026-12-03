@@ -43,6 +43,7 @@ static ENTROPIC: EntropicReversal = EntropicReversal;
 static SCHOLAR: ScholarOfArcadia = ScholarOfArcadia;
 static CLAIRVOYANT: ClairvoyantMage = ClairvoyantMage;
 static CENTIPEDE: ManabornCentipede = ManabornCentipede;
+static FOSSILIZE: Fossilize = Fossilize;
 static VENGEFUL: VengefulDragon = VengefulDragon;
 static GALACTIC: GalacticCollapse = GalacticCollapse;
 
@@ -185,4 +186,5 @@ pub static REGISTRY: &[CardEntry] = &[
     CardEntry { def: CardDef { attack: 2, vitality: 2, keywords: Keywords(SG), ..base(Card::NullGolem, "Null Golem", Arcadia, Patron, 2, 1, Slow) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 8, vitality: 8, ..base(Card::AlphaDefender, "Alpha Defender", Arcadia, Patron, 6, 0, Instant) }, hooks: &VANILLA },
     CardEntry { def: CardDef { attack: 0, vitality: 8, card_type: "Golem", ..base(Card::OmegaDefender, "Omega Defender", Arcadia, Patron, 4, 4, Instant) }, hooks: &VANILLA },
+    CardEntry { def: CardDef { is_slumber_card: true, ..base(Card::Fossilize, "Fossilize", Ankhena, Spell, 3, 0, Slow) }, hooks: &FOSSILIZE },
 ];

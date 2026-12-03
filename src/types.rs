@@ -130,6 +130,7 @@ pub enum Card {
     NullGolem = 64,
     AlphaDefender = 65,
     OmegaDefender = 66,
+    Fossilize = 67,
 }
 
 pub type CardId = Card;

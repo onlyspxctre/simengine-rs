@@ -65,6 +65,7 @@ pub fn new_game(
         grim_reaper_bonus: 0,
         skip_opponent_turn_owner: None,
         stack: Vec::new(),
+        resolving_cast_speed: 0,
         overrides: std::sync::Arc::new(std::collections::HashMap::new()),
     }
 }
@@ -997,15 +998,17 @@ fn valid_target(gs: &GameState, caster: usize, id: CardId, t: TargetInfo) -> boo
             | Card::Banish
             | Card::AncientProphecy
             | Card::TimePassage
+            | Card::Fossilize
     ) {
         return true;
     }
     let Some((p, i)) = gs.find_patron(t.uid).filter(|_| t.kind == 1) else { return false };
     let pt = &gs.players[p].board[i];
-    pt.can_be_targeted_by_spell(false) && match id {
+    pt.can_be_targeted_by_spell(id == Card::Fossilize) && match id {
         Card::Scorn => p == caster,
         Card::Decapitate => pt.is_damaged() && !pt.def().immune_exile_obliterate,
         Card::Banish => !pt.def().immune_exile_obliterate,
+        Card::Fossilize => pt.is_asleep(),
         _ => true,
     }
 }
@@ -1081,7 +1084,7 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
                 }
             }
         }
-        Card::Scorn | Card::FlameSpear | Card::Decapitate | Card::ManaSlice | Card::Banish | Card::AncientProphecy | Card::TimePassage => {
+        Card::Scorn | Card::FlameSpear | Card::Decapitate | Card::ManaSlice | Card::Banish | Card::AncientProphecy | Card::TimePassage | Card::Fossilize => {
             let mode = u8::from(id == Card::TimePassage);
             for side in [1 - pidx, pidx] {
                 let target = &gs.players[side];
@@ -1946,6 +1949,7 @@ fn finish_card_cast<P0: Policy, P1: Policy>(
         uid: gs.new_uid(), controller: pidx, is_spell: d.kind == Kind::Spell,
         negated: false, kind: StackKind::PlayCard, card: Some(c), patron_uid: 0,
         target_uid: ti.uid, target_pidx: ti.pidx, target_kind: ti.kind, mode: ti.mode, alt_mode,
+        cast_speed: speed,
         extra_targets: ti.extra,
     };
     if speed == 2 {
@@ -2141,7 +2145,9 @@ fn resolve_stack_item<P0: Policy, P1: Policy>(gs: &mut GameState, item: StackIte
             }
             SpellSubtype::None => {
                 // Cast costs and Corrupt triggers were processed before resolution.
+                gs.resolving_cast_speed = item.cast_speed;
                 card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti, a0, a1);
+                gs.resolving_cast_speed = 0;
                 // Token spells (Prismatic Crystal) vanish rather than going to the graveyard.
                 // Entropic Reversal exiles itself (per card text / flag).
                 if d.is_token {

@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn registry_indices_match_card_enum() {
-        assert_eq!(REGISTRY.len(), 67);
+        assert_eq!(REGISTRY.len(), 68);
         for (i, entry) in REGISTRY.iter().enumerate() {
             assert_eq!(entry.def.id as usize, i, "mismatch for {}", entry.def.name);
         }

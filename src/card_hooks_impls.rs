@@ -774,3 +774,25 @@ impl CardHooks for GalacticCollapse {
         }
     }
 }
+
+pub struct Fossilize;
+impl CardHooks for Fossilize {
+    fn on_resolve(
+        &self,
+        gs: &mut GameState,
+        pidx: usize,
+        _uid: u32,
+        t: TargetInfo,
+        _a0: &dyn Policy,
+        _a1: &dyn Policy,
+    ) {
+        if let Some((tp, i)) = board_idx(gs, t.uid) {
+            if gs.players[tp].board[i].is_asleep() {
+                gs.destroy_patron(tp, i);
+                if gs.resolving_cast_speed == 1 {
+                    gs.heal_hero(pidx, 5);
+                }
+            }
+        }
+    }
+}

@@ -1599,6 +1599,24 @@ fn score_card_play(
                 -10.0
             }
         }
+        Card::Fossilize => {
+            let Some((tp, i)) = gs.find_patron(target_uid) else {
+                return -10.0;
+            };
+            if tp == pidx {
+                return -20.0;
+            }
+            let pt = &gs.players[tp].board[i];
+            if !pt.is_asleep() {
+                return -10.0;
+            }
+            let th = pt.base_attack as f32 * 1.1 + pt.vitality as f32 * 0.55;
+            if th >= 4.0 {
+                10.0 + th * 0.05
+            } else {
+                -4.0
+            }
+        }
         Card::ShacklingChains => -10.0,
         Card::SpoilsOfWar => {
             if p.board.iter().any(|pt| pt.is_damaged()) {
