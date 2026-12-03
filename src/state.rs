@@ -4,7 +4,7 @@
 //! lives behind the `Card` trait (see `card.rs`); this module is the state the
 //! hooks operate over and the turn/combat/stack driver.
 
-use crate::registry::{card_def, known_cards};
+use crate::registry::card_def;
 use crate::types::*;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -125,7 +125,7 @@ impl Patron {
 
     pub fn current_attack(&self, gs: &GameState) -> i32 {
         // Omega Defender: attack = spells in controller's graveyard + counters.
-        if Some(self.id) == known_cards().omega_defender {
+        if self.id == Card::OmegaDefender {
             let spells = gs.players[self.controller]
                 .graveyard
                 .iter()
@@ -142,7 +142,7 @@ impl Patron {
             return 0;
         }
         let mut mask = self.def().keywords.0 | self.temp_keywords | self.kw_add;
-        if Some(self.id) == known_cards().wartorn_barbarian {
+        if self.id == Card::WartornBarbarian {
             if self.plus_counters >= 1 {
                 mask |= Keywords::HASTE;
             }
@@ -476,12 +476,11 @@ impl GameState {
             return 0;
         }
         // Godrays node (either player) grants Hardened(X) to everything.
-        let gr_id = known_cards().godrays;
         let gr = self.players[0]
             .nodes
             .iter()
             .chain(self.players[1].nodes.iter())
-            .any(|n| Some(n.id) == gr_id);
+            .any(|n| n.id == Card::TheGodrays);
         if gr {
             self.flags.godrays_hardened
         } else {
@@ -490,11 +489,10 @@ impl GameState {
     }
 
     pub fn has_timeline_remnant(&self, pidx: usize) -> bool {
-        let tr_id = known_cards().timeline_remnant;
         self.players[pidx]
             .board
             .iter()
-            .any(|p| Some(p.id) == tr_id && !p.is_asleep())
+            .any(|p| p.id == Card::TimelineRemnant && !p.is_asleep())
     }
 
     pub fn count_shifting_entropy(&self, pidx: usize) -> i32 {
@@ -502,8 +500,7 @@ impl GameState {
         if nodes.is_empty() {
             return 0;
         }
-        let se_id = known_cards().shifting_entropy;
-        nodes.iter().filter(|n| Some(n.id) == se_id).count() as i32
+        nodes.iter().filter(|n| n.id == Card::ShiftingEntropy).count() as i32
     }
 
     /// Effective speed of a spell cast by `pidx` with the given base speed,

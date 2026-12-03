@@ -30,7 +30,7 @@ pub fn card_vocab_size() -> usize {
 
 #[inline]
 pub fn card_tok(id: CardId) -> u16 {
-    id + 1
+    (id as u16) + 1
 }
 
 #[derive(Clone, Debug, PartialEq)]

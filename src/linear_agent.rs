@@ -97,7 +97,7 @@ pub(crate) fn score_with(w: &[f32; 21], gs: &GameState, pidx: usize) -> f32 {
 
 pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
     if let Action::PlayCard { hand_idx, .. } = act {
-        if Some(gs.players[pidx].hand[hand_idx].id) == crate::registry::known_cards().eclipse_the_sun {
+        if gs.players[pidx].hand[hand_idx].id == Card::EclipseTheSun {
             return !gs.players[pidx].board.iter().any(|pt| pt.is_asleep());
         }
     }
@@ -130,7 +130,7 @@ pub(crate) fn tactical_score(
     let prior = heuristic_prior(gs, pidx, act);
     let is_setup = match act {
         Action::PlayCard { hand_idx, .. } => {
-            Some(gs.players[pidx].hand[hand_idx].id) == crate::registry::known_cards().prismatic_crystal
+            gs.players[pidx].hand[hand_idx].id == Card::PrismaticCrystal
         }
         Action::ActivateAbility { .. } => true,
         _ => false,

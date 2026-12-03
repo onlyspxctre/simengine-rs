@@ -29,7 +29,6 @@ use crate::engine::{new_game, play_game};
 use crate::state::Flags;
 use rayon::prelude::*;
 
-use crate::registry::card_def;
 use crate::registry_data::REGISTRY;
 use crate::types::*;
 
@@ -325,7 +324,7 @@ fn dump_cards(py: Python<'_>) -> PyResult<Py<pyo3::types::PyList>> {
     use pyo3::types::{PyDict, PyList};
     let list = PyList::empty(py);
     for i in 0..registry::card_count() {
-        let d = card_def(i as CardId);
+        let d = registry::card_def_at(i);
         let row = PyDict::new(py);
         row.set_item("name", d.name)?;
         row.set_item("faction", faction_str(d.faction))?;

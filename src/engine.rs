@@ -5,7 +5,7 @@
 //! hooks (trait-based), never by name-matching in the control flow.
 
 use crate::action::{Action, AttackerInfo, ExileCost, Policy};
-use crate::registry::{card_def, card_hooks, known_cards, TargetInfo};
+use crate::registry::{card_def, card_hooks, TargetInfo};
 use crate::state::*;
 use crate::types::*;
 
@@ -94,7 +94,7 @@ impl GameState {
     pub fn summon_grim_reaper(&mut self, pidx: usize) {
         self.grim_reaper_bonus += 1;
         let bonus = self.grim_reaper_bonus - 1;
-        let id = crate::registry::id_by_name("The Grim Reaper").unwrap();
+        let id = Card::TheGrimReaper;
         let uid = self.new_uid();
         let d = card_def(id);
         self.players[pidx].board.push(Patron {
@@ -201,7 +201,7 @@ impl GameState {
         // Death Ward: if this would be lethal and the player has a Death Ward
         // rune, reveal it to negate the damage (agents always reveal vs lethal).
         if self.players[target].vitality - dmg <= 0 {
-            if let Some(pos) = self.players[target].runes.iter().position(|r| r.name() == "Death Ward") {
+            if let Some(pos) = self.players[target].runes.iter().position(|r| r.id == Card::DeathWard) {
                 let r = self.players[target].runes.remove(pos);
                 let uid = self.new_uid();
                 self.move_to_graveyard(r.owner, CardInst { uid, id: r.id, owner: r.owner, wither_penalty: 0 });
@@ -286,7 +286,7 @@ impl GameState {
         let pt = self.players[pidx].board.remove(board_i);
         let c = CardInst { uid: pt.uid, id: pt.id, owner: pt.owner, wither_penalty: 0 };
         if !pt.def().is_token {
-            if (pt.name() == "Omega Defender" || pt.exile_on_destroy) && !obliterate {
+            if (pt.id == Card::OmegaDefender || pt.exile_on_destroy) && !obliterate {
                 self.move_to_exile(pt.owner, c);
             } else {
                 self.move_to_graveyard(pt.owner, c);
@@ -353,7 +353,7 @@ impl GameState {
         if let Some(pt) = self.players[pidx].board.iter_mut().find(|p| p.uid == uid) {
             let was_awake = pt.slumber_counters == 0;
             pt.slumber_counters += counters;
-            if was_awake && pt.name() == "Fruit of Eternality" {
+            if was_awake && pt.id == Card::FruitOfEternality {
                 fruit_heal = true;
             }
         }
@@ -645,10 +645,9 @@ fn setup_mulligan(gs: &mut GameState, a0: &dyn Policy, a1: &dyn Policy) {
     }
     // v9+ going-second Prismatic Crystal token.
     if gs.flags.p2_prismatic_crystal {
-        if let Some(id) = crate::registry::id_by_name("Prismatic Crystal") {
-            let uid = gs.new_uid();
-            gs.players[1].hand.push(CardInst { uid, id, owner: 1, wither_penalty: 0 });
-        }
+        let id = Card::PrismaticCrystal;
+        let uid = gs.new_uid();
+        gs.players[1].hand.push(CardInst { uid, id, owner: 1, wither_penalty: 0 });
     }
 }
 
@@ -690,7 +689,7 @@ pub(crate) fn draw_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &
         p.sources_total += 1;
     }
     // Lightning Arena: draw-phase damage/pay/destroy choice.
-    if gs.arena.as_ref().map(|a| a.name() == "Lightning").unwrap_or(false) && gs.winner.is_none() {
+    if gs.arena.as_ref().map(|a| a.id == Card::Lightning).unwrap_or(false) && gs.winner.is_none() {
         let opt = if pidx == 0 {
             a0.lightning_option(gs, pidx)
         } else {
@@ -783,7 +782,7 @@ fn end_phase(gs: &mut GameState, pidx: usize, a0: &dyn Policy, a1: &dyn Policy) 
     }
     // Hand size enforcement.
     // Hand size: 10 normally, or #sources under Warped Reality arena.
-    let max_hand = if gs.arena.as_ref().map(|a| a.name() == "Warped Reality").unwrap_or(false) {
+    let max_hand = if gs.arena.as_ref().map(|a| a.id == Card::WarpedReality).unwrap_or(false) {
         gs.players[pidx].sources_total as usize
     } else {
         10
@@ -827,7 +826,7 @@ fn exile_cast_actions(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_
             out.push(make(ExileCost::Hand(card.uid)));
         }
     }
-    if card_def(id).name != "Alpha Defender" {
+    if id != Card::AlphaDefender {
         return;
     }
     let board_uids = p.board.iter().filter(|pt| !pt.def().immune_exile_obliterate).map(|pt| pt.uid)
@@ -878,10 +877,10 @@ fn pay_card_cast(
     if !gs.can_pay(pidx, col, gray) {
         return None;
     }
-    match (c.name(), exile) {
-        ("Repress", Some(ExileCost::Hand(_))) => {}
-        ("Alpha Defender", Some(_)) if gs.in_attack_step => {}
-        ("Repress" | "Alpha Defender", _) | (_, Some(_)) => return None,
+    match (c.id, exile) {
+        (Card::Repress, Some(ExileCost::Hand(_))) => {}
+        (Card::AlphaDefender, Some(_)) if gs.in_attack_step => {}
+        (Card::Repress | Card::AlphaDefender, _) | (_, Some(_)) => return None,
         (_, None) => {}
     }
     match exile {
@@ -908,17 +907,12 @@ fn main_window(gs: &GameState, pidx: usize) -> bool {
 /// Timing for a proposed cast, including card-specific overrides. Only spells
 /// are affected by Shifting Entropy; Timeline Remnant covers all plays.
 pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
-    let kn = known_cards();
-    if gs.winner.is_some()
-        || Some(id) == kn.sand_monster
-        || Some(id) == kn.dispell
-        || Some(id) == kn.counterspell
-    {
+    if gs.winner.is_some() || matches!(id, Card::SandMonster | Card::Dispell) {
         return None; // dedicated interrupt paths, not ordinary casts
     }
     let d = card_def(id);
     let base = gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| {
-        if Some(id) == kn.flash_of_knowledge && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
+        if id == Card::FlashOfKnowledge && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
             2
         } else {
             speed_code(d.speed)
@@ -931,7 +925,7 @@ pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Optio
     } else {
         base
     };
-    if Some(id) == kn.alpha_defender && (!gs.in_attack_step || speed != 2) {
+    if id == Card::AlphaDefender && (!gs.in_attack_step || speed != 2) {
         return None;
     }
     let legal = match speed {
@@ -945,28 +939,18 @@ pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Optio
 
 pub(crate) fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: u8) -> Option<(i32, i32)> {
     let cost = gs.card_cost(pidx, id);
-    let kn = known_cards();
-    if alt_mode == 1 && Some(id) == kn.displaced_warrior {
-        Some((1, 0))
-    } else if alt_mode == 2 && Some(id) == kn.greedy_goblin {
-        Some((cost.0, cost.1 + 1))
-    } else if alt_mode == 0 {
-        if Some(id) == kn.flash_of_knowledge {
-            if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
-                return Some((1, 0));
-            }
-            if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player {
-                return Some((2, 0));
-            }
-        }
-        Some(cost)
-    } else {
-        None
+    match (id, alt_mode) {
+        (Card::DisplacedWarrior, 1) => Some((1, 0)),
+        (Card::GreedyGoblin, 2) => Some((cost.0, cost.1 + 1)),
+        (Card::FlashOfKnowledge, 0) if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() => Some((1, 0)),
+        (Card::FlashOfKnowledge, 0) if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player => Some((2, 0)),
+        (_, 0) => Some(cost),
+        _ => None,
     }
 }
 
-fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> bool {
-    if name == "Time Passage" {
+fn valid_target(gs: &GameState, caster: usize, id: CardId, t: TargetInfo) -> bool {
+    if id == Card::TimePassage {
         if (gs.players[caster].main_deck.len() as i32) < gs.flags.time_passage_min_deck {
             return false;
         }
@@ -974,14 +958,14 @@ fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> boo
         if t.mode != 1 { return false; }
         if t.kind == 2 { return matches!(t.pidx, 0 | 1); }
     }
-    if name == "Retrospection" {
+    if id == Card::Retrospection {
         return t.kind == 7
             && gs.players[caster]
                 .graveyard
                 .iter()
                 .any(|c| c.uid == t.uid && c.def().kind == Kind::Spell);
     }
-    if name == "Shackling Chains" {
+    if id == Card::ShacklingChains {
         if t.kind != 1 {
             return false;
         }
@@ -994,7 +978,7 @@ fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> boo
                 .is_some_and(|(p, i)| gs.players[p].board[i].can_be_targeted_by_spell(false))
         });
     }
-    if name == "Banish" && t.kind != 1 {
+    if id == Card::Banish && t.kind != 1 {
         let Some(p) = usize::try_from(t.pidx).ok().and_then(|i| gs.players.get(i)) else { return false };
         return match t.kind {
             3 => p.weapon.as_ref().is_some_and(|w| w.uid == t.uid),
@@ -1004,15 +988,24 @@ fn valid_target(gs: &GameState, caster: usize, name: &str, t: TargetInfo) -> boo
             _ => false,
         };
     }
-    if !matches!(name, "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage") {
+    if !matches!(
+        id,
+        Card::Scorn
+            | Card::FlameSpear
+            | Card::Decapitate
+            | Card::ManaSlice
+            | Card::Banish
+            | Card::AncientProphecy
+            | Card::TimePassage
+    ) {
         return true;
     }
     let Some((p, i)) = gs.find_patron(t.uid).filter(|_| t.kind == 1) else { return false };
     let pt = &gs.players[p].board[i];
-    pt.can_be_targeted_by_spell(false) && match name {
-        "Scorn" => p == caster,
-        "Decapitate" => pt.is_damaged() && !pt.def().immune_exile_obliterate,
-        "Banish" => !pt.def().immune_exile_obliterate,
+    pt.can_be_targeted_by_spell(false) && match id {
+        Card::Scorn => p == caster,
+        Card::Decapitate => pt.is_damaged() && !pt.def().immune_exile_obliterate,
+        Card::Banish => !pt.def().immune_exile_obliterate,
         _ => true,
     }
 }
@@ -1030,7 +1023,6 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
         return;
     }
     let p = &gs.players[pidx];
-    let name = card_def(id).name;
     let make_plain = |target_uid: u32, target_pidx: i32, target_kind: u8, mode: u8, alt_mode: u8| {
         if from_exile {
             Action::PlayExile { exile_idx: idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile: None }
@@ -1038,7 +1030,7 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
             Action::PlayCard { hand_idx: idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile: None }
         }
     };
-    let alt = match name { "Displaced Warrior" => 1, "Greedy Goblin" => 2, _ => 0 };
+    let alt = match id { Card::DisplacedWarrior => 1, Card::GreedyGoblin => 2, _ => 0 };
     if alt != 0 && hand_cast_cost(gs, pidx, id, alt).is_some_and(|(col, gray)| gs.can_pay(pidx, col, gray)) {
         out.push(make_plain(0, -1, 0, 0, alt));
     }
@@ -1046,22 +1038,22 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
     if !gs.can_pay(pidx, col, gray) {
         return;
     }
-    match name {
-        "Alpha Defender" | "Repress" => exile_cast_actions(gs, pidx, idx, id, from_exile, out),
-        "Retrospection" => {
+    match id {
+        Card::AlphaDefender | Card::Repress => exile_cast_actions(gs, pidx, idx, id, from_exile, out),
+        Card::Retrospection => {
             let mut seen_ids = Vec::new();
             for sp in &p.graveyard {
-                if sp.def().kind == Kind::Spell && sp.name() != "Retrospection" && !seen_ids.contains(&sp.id) {
+                if sp.def().kind == Kind::Spell && sp.id != Card::Retrospection && !seen_ids.contains(&sp.id) {
                     seen_ids.push(sp.id);
                     out.push(make_plain(sp.uid, pidx as i32, 7, 0, 0));
                 }
             }
         }
-        "Shackling Chains" if !from_exile => {
+        Card::ShacklingChains if !from_exile => {
             // Collect spell-targetable patrons (own Chained Dragon first, then enemy patrons, then other friendly).
             let mut cands: Vec<u32> = Vec::new();
             for pt in &p.board {
-                if pt.name() == "Chained Dragon" && pt.can_be_targeted_by_spell(false) {
+                if pt.id == Card::ChainedDragon && pt.can_be_targeted_by_spell(false) {
                     cands.push(pt.uid);
                 }
             }
@@ -1089,19 +1081,19 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
                 }
             }
         }
-        "Scorn" | "Flame Spear" | "Decapitate" | "Mana Slice" | "Banish" | "Ancient Prophecy" | "Time Passage" => {
-            let mode = u8::from(name == "Time Passage");
+        Card::Scorn | Card::FlameSpear | Card::Decapitate | Card::ManaSlice | Card::Banish | Card::AncientProphecy | Card::TimePassage => {
+            let mode = u8::from(id == Card::TimePassage);
             for side in [1 - pidx, pidx] {
                 let target = &gs.players[side];
                 for pt in &target.board {
                     let ti = TargetInfo { uid: pt.uid, pidx: side as i32, kind: 1, mode, extra: [0, 0] };
-                    if valid_target(gs, pidx, name, ti) {
+                    if valid_target(gs, pidx, id, ti) {
                         out.push(make_plain(pt.uid, if mode == 1 { side as i32 } else { -1 }, 1, mode, 0));
                     }
                 }
-                if name == "Time Passage" && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck {
+                if id == Card::TimePassage && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck {
                     out.push(make_plain(0, side as i32, 2, 1, 0));
-                } else if name == "Banish" {
+                } else if id == Card::Banish {
                     for (uid, kind) in target.weapon.iter().map(|w| (w.uid, 3))
                         .chain(target.nodes.iter().map(|n| (n.uid, 4)))
                         .chain(gs.arena.iter().filter(|a| a.owner == side).map(|a| (a.uid, 5)))
@@ -1110,7 +1102,7 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
                     }
                 }
             }
-            if name == "Time Passage" && valid_target(gs, pidx, name, TargetInfo::default()) {
+            if id == Card::TimePassage && valid_target(gs, pidx, id, TargetInfo::default()) {
                 out.push(make_plain(0, -1, 0, 0, 0));
             }
         }
@@ -1129,7 +1121,7 @@ fn card_actions(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
         }
     }
     if main_window(gs, pidx) {
-        if let Some(gy_idx) = p.graveyard.iter().position(|c| c.name() == "Junk Golem") {
+        if let Some(gy_idx) = p.graveyard.iter().position(|c| c.id == Card::JunkGolem) {
             let (col, gray, extra_tap) = junk_golem_gy_cost(gs);
             if gs.can_pay_extra(pidx, col, gray, extra_tap) {
                 out.push(Action::PlayGraveyard { gy_idx });
@@ -1146,9 +1138,8 @@ pub fn legal_actions_into(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
     card_actions(gs, pidx, out);
     let p = &gs.players[pidx];
     let opp = 1 - pidx;
-    let kn = known_cards();
     let any_attacker = p.board.iter().any(|pt| pt.can_attack() && pt.current_attack(gs) > 0);
-    let can_hero = p.weapon.as_ref().map(|w| Some(w.id) == kn.kingslayer || p.hero_attacks_this_turn == 0).unwrap_or(false);
+    let can_hero = p.weapon.as_ref().map(|w| w.id == Card::Kingslayer || p.hero_attacks_this_turn == 0).unwrap_or(false);
     if any_attacker || can_hero {
         out.push(Action::Attack { attacker_set: 0 });
     }
@@ -1168,13 +1159,16 @@ pub fn legal_actions_into(gs: &GameState, pidx: usize, out: &mut Vec<Action>) {
         if pt.is_asleep() || pt.tapped {
             continue;
         }
-        let pid = Some(pt.id);
-        if pid == kn.scarlet_defect || pid == kn.farmer_of_the_prairie || pid == kn.chromatic_golem {
-            out.push(Action::ActivateAbility { patron_uid: pt.uid });
-        } else if pid == kn.fruit_of_eternality {
-            if gs.players[pidx].vitality < gs.flags.hero_heal_cap {
+        match pt.id {
+            Card::ScarletDefect | Card::FarmerOfThePrairie | Card::ChromaticGolem => {
                 out.push(Action::ActivateAbility { patron_uid: pt.uid });
             }
+            Card::FruitOfEternality => {
+                if gs.players[pidx].vitality < gs.flags.hero_heal_cap {
+                    out.push(Action::ActivateAbility { patron_uid: pt.uid });
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1221,7 +1215,7 @@ fn hero_attack_patron(
         _ => return,
     };
     let w = gs.players[atk].weapon.as_ref().unwrap();
-    let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), Some(w.id) == known_cards().sand_spear);
+    let (w_atk, w_fs, is_sand_spear) = (w.attack, w.has_keyword(Keywords::FIRST_STRIKE), w.id == Card::SandSpear);
     let info = AttackerInfo { uid: 0, is_hero: true, attack: w_atk, keywords: w.def().keywords.0, vitality: 0, blocker_uid: Some(target_uid) };
     gs.players[atk].hero_attacks_this_turn += 1;
     gs.in_attack_step = true;
@@ -1280,21 +1274,25 @@ fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
     if gs.players[p].board[i].is_asleep() || gs.players[p].board[i].tapped {
         return;
     }
-    let pid = Some(gs.players[p].board[i].id);
-    let kn = known_cards();
-    if pid == kn.scarlet_defect {
-        gs.players[p].board[i].tapped = true;
-        gs.players[pidx].floating_colored += 1;
-        gs.destroy_patron(p, i);
-    } else if pid == kn.farmer_of_the_prairie {
-        gs.players[p].board[i].tapped = true;
-        gs.players[pidx].floating_neutral += 1;
-    } else if pid == kn.chromatic_golem {
-        gs.players[p].board[i].tapped = true;
-        gs.players[pidx].floating_colored += 1;
-    } else if pid == kn.fruit_of_eternality {
-        gs.players[p].board[i].tapped = true;
-        gs.heal_hero(pidx, 3);
+    match gs.players[p].board[i].id {
+        Card::ScarletDefect => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_colored += 1;
+            gs.destroy_patron(p, i);
+        }
+        Card::FarmerOfThePrairie => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_neutral += 1;
+        }
+        Card::ChromaticGolem => {
+            gs.players[p].board[i].tapped = true;
+            gs.players[pidx].floating_colored += 1;
+        }
+        Card::FruitOfEternality => {
+            gs.players[p].board[i].tapped = true;
+            gs.heal_hero(pidx, 3);
+        }
+        _ => {}
     }
 }
 
@@ -1390,8 +1388,7 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
             gs.players[p].board[i].attacked_this_turn += 1;
         }
         // Scarlet Outrider on-attack trigger.
-        let name = gs.find_patron(uid).map(|(p, i)| gs.players[p].board[i].name()).unwrap_or("");
-        if name == "Scarlet Outrider" {
+        if gs.find_patron(uid).is_some_and(|(p, i)| gs.players[p].board[i].id == Card::ScarletOutrider) {
             let drawn = gs.draw_card(atk);
             if drawn.is_some() && gs.winner.is_none() {
                 let cost = if gs.flags.outrider_cost_is_drawn {
@@ -1415,10 +1412,10 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
         }
         attackers.push((false, uid));
     }
-    let hero_can = gs.players[atk].weapon.as_ref().map(|w| w.name() == "Kingslayer" || gs.players[atk].hero_attacks_this_turn == 0).unwrap_or(false);
+    let hero_can = gs.players[atk].weapon.as_ref().map(|w| w.id == Card::Kingslayer || gs.players[atk].hero_attacks_this_turn == 0).unwrap_or(false);
     if hero_can {
         // Crimson Stained Axe self-damage to attack.
-        if gs.players[atk].weapon.as_ref().unwrap().name() == "Crimson Stained Axe" {
+        if gs.players[atk].weapon.as_ref().unwrap().id == Card::CrimsonStainedAxe {
             gs.apply_hero_damage(atk, gs.flags.axe_self_dmg);
             if gs.winner.is_some() {
                 gs.in_attack_step = false;
@@ -1561,7 +1558,7 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
             if atk_fs {
                 // First strike: attacker hits first.
                 combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
-                if is_hero && gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
+                if is_hero && gs.players[atk].weapon.as_ref().map(|w| w.id == Card::SandSpear).unwrap_or(false) {
                     let alive = gs
                         .find_patron(b_uid)
                         .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
@@ -1589,7 +1586,7 @@ fn run_attack_step(gs: &mut GameState, atk: usize, a0: &dyn Policy, a1: &dyn Pol
                 if is_hero {
                     // hero attacker: blocker takes damage, hero takes retaliation
                     combat_damage_to_patron(gs, def, b_uid, atk_dmg, atk, atk_cl, a0, a1);
-                    if gs.players[atk].weapon.as_ref().map(|w| w.name() == "Sand Spear").unwrap_or(false) {
+                    if gs.players[atk].weapon.as_ref().map(|w| w.id == Card::SandSpear).unwrap_or(false) {
                         let alive = gs
                             .find_patron(b_uid)
                             .map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep())
@@ -1709,10 +1706,7 @@ fn check_sand_monster(
     if gs.has_timeline_remnant(1 - opp) {
         return false;
     }
-    let sm_id = match known_cards().sand_monster {
-        Some(x) => x,
-        None => return false,
-    };
+    let sm_id = Card::SandMonster;
     let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == sm_id) {
         Some(p) => p,
         None => return false,
@@ -1749,10 +1743,7 @@ fn check_dispell(
     if !opp_p.allows_interrupts() {
         return false;
     }
-    let disp_id = match known_cards().dispell {
-        Some(x) => x,
-        None => return false,
-    };
+    let disp_id = Card::Dispell;
     // Dispell is Fast (base 1); disabled if slowed to Slow by Timeline Remnant.
     if gs.effective_speed(opp, 1) == 0 {
         return false;
@@ -1892,9 +1883,8 @@ fn finish_card_cast(
     a1: &dyn Policy,
 ) {
     let d = c.def();
-    if d.kind == Kind::Spell && d.card_type.contains("Corrupt") {
-        let mc_id = known_cards().manaborn_centipede;
-        for pt in gs.players[pidx].board.iter_mut().filter(|p| Some(p.id) == mc_id && !p.is_asleep()) {
+    if matches!(c.id, Card::MindScramble | Card::Banish) {
+        for pt in gs.players[pidx].board.iter_mut().filter(|p| p.id == Card::ManabornCentipede && !p.is_asleep()) {
             pt.plus_counters += 1;
             pt.max_vitality += 1;
             pt.vitality += 1;
@@ -1933,10 +1923,10 @@ fn cast_hand_card(
 ) -> bool {
     let Action::PlayCard { hand_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
     let Some(c) = gs.players[pidx].hand.get(hand_idx) else { return false };
-    let d = c.def();
-    let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
+    let c_id = c.id;
+    let Some(speed) = legal_cast_speed(gs, pidx, c_id) else { return false };
     let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode, extra: [0, 0] };
-    if !valid_target(gs, pidx, d.name, target) { return false; }
+    if !valid_target(gs, pidx, c_id, target) { return false; }
     let Some(c) = pay_card_cast(gs, pidx, hand_idx, exile, alt_mode) else { return false };
     finish_card_cast(gs, pidx, c, speed, target, alt_mode, responding, a0, a1);
     true
@@ -1946,7 +1936,7 @@ fn cast_exile_card(
     gs: &mut GameState, pidx: usize, act: Action, responding: bool, a0: &dyn Policy, a1: &dyn Policy,
 ) -> bool {
     let Action::PlayExile { exile_idx, target_uid, target_pidx, target_kind, mode, alt_mode, exile } = act else { return false };
-    let Some((c_id, c_uid, c_name, exp_turn)) = gs.players[pidx].playable_exile.get(exile_idx).map(|(c, t)| (c.id, c.uid, c.name(), *t)) else {
+    let Some((c_id, c_uid, exp_turn)) = gs.players[pidx].playable_exile.get(exile_idx).map(|(c, t)| (c.id, c.uid, *t)) else {
         return false;
     };
     if exp_turn < gs.turn_number {
@@ -1954,13 +1944,13 @@ fn cast_exile_card(
     }
     let Some(speed) = legal_cast_speed(gs, pidx, c_id) else { return false };
     let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: target_kind, mode, extra: [0, 0] };
-    if !valid_target(gs, pidx, c_name, target) { return false; }
+    if !valid_target(gs, pidx, c_id, target) { return false; }
     let Some((col, gray)) = hand_cast_cost(gs, pidx, c_id, alt_mode) else { return false };
     if !gs.can_pay(pidx, col, gray) { return false; }
-    match (c_name, exile) {
-        ("Repress", Some(ExileCost::Hand(_))) => {}
-        ("Alpha Defender", Some(_)) if gs.in_attack_step => {}
-        ("Repress" | "Alpha Defender", _) | (_, Some(_)) => return false,
+    match (c_id, exile) {
+        (Card::Repress, Some(ExileCost::Hand(_))) => {}
+        (Card::AlphaDefender, Some(_)) if gs.in_attack_step => {}
+        (Card::Repress | Card::AlphaDefender, _) | (_, Some(_)) => return false,
         (_, None) => {}
     }
     match exile {
@@ -1984,7 +1974,7 @@ fn cast_exile_card(
 fn cast_graveyard_card(
     gs: &mut GameState, pidx: usize, gy_idx: usize, a0: &dyn Policy, a1: &dyn Policy,
 ) -> bool {
-    let Some(c_id) = gs.players[pidx].graveyard.get(gy_idx).filter(|c| c.name() == "Junk Golem").map(|c| c.id) else {
+    let Some(c_id) = gs.players[pidx].graveyard.get(gy_idx).filter(|c| c.id == Card::JunkGolem).map(|c| c.id) else {
         return false;
     };
     let Some(speed) = legal_cast_speed(gs, pidx, c_id) else { return false };
@@ -1997,7 +1987,7 @@ fn cast_graveyard_card(
     let prev_len = gs.players[pidx].board.len();
     finish_card_cast(gs, pidx, c, speed, TargetInfo::default(), 0, false, a0, a1);
     if gs.players[pidx].board.len() > prev_len {
-        if let Some(pt) = gs.players[pidx].board.last_mut().filter(|pt| pt.name() == "Junk Golem") {
+        if let Some(pt) = gs.players[pidx].board.last_mut().filter(|pt| pt.id == Card::JunkGolem) {
             pt.exile_on_destroy = true;
         }
     }
@@ -2007,12 +1997,12 @@ fn cast_graveyard_card(
 fn cast_shackling_card(
     gs: &mut GameState, pidx: usize, hand_idx: usize, targets: [u32; 3], a0: &dyn Policy, a1: &dyn Policy,
 ) -> bool {
-    let Some(c) = gs.players[pidx].hand.get(hand_idx).filter(|c| c.name() == "Shackling Chains") else {
+    let Some(c) = gs.players[pidx].hand.get(hand_idx).filter(|c| c.id == Card::ShacklingChains) else {
         return false;
     };
     let Some(speed) = legal_cast_speed(gs, pidx, c.id) else { return false };
     let target = TargetInfo { uid: targets[0], pidx: -1, kind: 1, mode: 0, extra: [targets[1], targets[2]] };
-    if !valid_target(gs, pidx, "Shackling Chains", target) {
+    if !valid_target(gs, pidx, Card::ShacklingChains, target) {
         return false;
     }
     let Some(c) = pay_card_cast(gs, pidx, hand_idx, None, 0) else { return false };
@@ -2051,9 +2041,9 @@ fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: 
     if item.kind == StackKind::Ability {
         // Fruit / Chromatic Golem tap abilities resolved from the stack.
         if let Some((p, i)) = gs.find_patron(item.patron_uid) {
-            match gs.players[p].board[i].name() {
-                "Fruit of Eternality" => { gs.heal_hero(pidx, 3); }
-                "Chromatic Golem" => { gs.players[pidx].floating_colored += 1; }
+            match gs.players[p].board[i].id {
+                Card::FruitOfEternality => { gs.heal_hero(pidx, 3); }
+                Card::ChromaticGolem => { gs.players[pidx].floating_colored += 1; }
                 _ => {}
             }
         }
@@ -2065,7 +2055,7 @@ fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: 
     };
     let d = card_def(c.id);
     let ti = TargetInfo { uid: item.target_uid, pidx: item.target_pidx, kind: item.target_kind, mode: item.mode, extra: item.extra_targets };
-    if !valid_target(gs, pidx, d.name, ti) {
+    if !valid_target(gs, pidx, c.id, ti) {
         if !d.is_token { gs.move_to_graveyard(c.owner, c); }
         return;
     }
@@ -2073,9 +2063,9 @@ fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: 
         Kind::Patron => {
             let pol = if pidx == 0 { a0 } else { a1 };
             let uid = gs.summon_patron_with(pidx, c.id, pol);
-            if d.name == "Displaced Warrior" && item.alt_mode == 1 {
+            if c.id == Card::DisplacedWarrior && item.alt_mode == 1 {
                 gs.grant_slumber(pidx, uid, 3);
-            } else if d.name == "Greedy Goblin" && item.alt_mode == 2 {
+            } else if c.id == Card::GreedyGoblin && item.alt_mode == 2 {
                 gs.draw_card(pidx);
             }
         }
@@ -2084,7 +2074,7 @@ fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: 
             let ov = gs.overrides.get(&c.id).copied().unwrap_or_default();
             let w_atk = ov.attack.unwrap_or(d.attack);
             let dur = ov.durability.unwrap_or(d.durability);
-            let w_dur = if d.name == "Kingslayer" { dur.min(2) } else { dur };
+            let w_dur = if c.id == Card::Kingslayer { dur.min(2) } else { dur };
             gs.players[pidx].weapon = Some(Weapon {
                 uid: c.uid, id: c.id, owner: pidx,
                 attack: (w_atk - c.wither_penalty).max(1),
@@ -2114,7 +2104,7 @@ fn resolve_stack_item(gs: &mut GameState, item: StackItem, a0: &dyn Policy, a1: 
                 // Entropic Reversal exiles itself (per card text / flag).
                 if d.is_token {
                     // vanish
-                } else if d.name == "Entropic Reversal" && gs.flags.entropic_reversal_exiles {
+                } else if c.id == Card::EntropicReversal && gs.flags.entropic_reversal_exiles {
                     gs.move_to_exile(pidx, c);
                 } else {
                     gs.move_to_graveyard(pidx, c);
@@ -2140,7 +2130,7 @@ pub(crate) fn should_send_attacker(
     let atkv = p.current_attack(gs);
     let eff = (atkv - h).max(0);
     // Evasive bodies always swing (damage gets through or cleaves).
-    if p.has_keyword(Keywords::CLEAVING) || p.has_keyword(Keywords::MENACING) || p.has_keyword(Keywords::FIRST_STRIKE) {
+    if p.has_keyword(Keywords::CLEAVING | Keywords::MENACING | Keywords::FIRST_STRIKE) {
         return true;
     }
     // Zero effective damage and not evasive: pointless.

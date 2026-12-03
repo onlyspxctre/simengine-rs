@@ -17,55 +17,55 @@ use crate::types::*;
 
 // ---------------- Archetype & card-value helpers ----------------
 
-fn player_has_any(p: &Player, names: &[&str]) -> bool {
-    p.hand.iter().any(|c| names.contains(&c.name()))
-        || p.main_deck.iter().any(|c| names.contains(&c.name()))
-        || p.graveyard.iter().any(|c| names.contains(&c.name()))
-        || p.board.iter().any(|pt| names.contains(&pt.name()))
+fn player_has_any(p: &Player, ids: &[Card]) -> bool {
+    p.hand.iter().any(|c| ids.contains(&c.id))
+        || p.main_deck.iter().any(|c| ids.contains(&c.id))
+        || p.graveyard.iter().any(|c| ids.contains(&c.id))
+        || p.board.iter().any(|pt| ids.contains(&pt.id))
 }
 
 fn is_control_ankhena(p: &Player) -> bool {
     p.color == Faction::Ankhena
-        && player_has_any(p, &["Embalmed Corpse", "Entropic Reversal", "Warped Reality"])
+        && player_has_any(p, &[Card::EmbalmedCorpse, Card::EntropicReversal, Card::WarpedReality])
 }
 
 fn is_enrage_legion(p: &Player) -> bool {
     p.color == Faction::Legion
-        && player_has_any(p, &["Wartorn Barbarian", "Scorn", "Shackling Chains"])
+        && player_has_any(p, &[Card::WartornBarbarian, Card::Scorn, Card::ShacklingChains])
 }
 
 /// Mirror Python's `_card_keep_value`: higher means harder to pitch/exile.
 pub(crate) fn card_keep_value(gs: &GameState, pidx: usize, c: &CardInst) -> f32 {
     let p = &gs.players[pidx];
-    match c.name() {
-        "Prismatic Crystal" => {
+    match c.id {
+        Card::PrismaticCrystal => {
             if p.sources_total >= 7 {
                 2.5
             } else {
                 5.0
             }
         }
-        "Entropic Reversal" => {
+        Card::EntropicReversal => {
             if p.main_deck.len() <= 10 {
                 8.0
             } else {
                 2.5
             }
         }
-        "Destroyer of Timelines" => {
+        Card::DestroyerOfTimelines => {
             if p.main_deck.len() <= 8 {
                 9.0
             } else {
                 3.5
             }
         }
-        "Kingslayer" | "Galactic Collapse" | "Meteor Shower" | "Omega Defender" | "Banish" => 7.5,
-        "Timeless Champion" | "Slumbering Dragon" | "The Godrays" | "Alpha Defender"
-        | "Wartorn Barbarian" => 6.5,
-        "Flame Spear" | "Flash of Knowledge" | "Time Passage" | "Sand Spear" | "Chained Dragon"
-        | "Minotaur" | "Mana Slice" => 5.5,
-        "Shackling Chains" | "Thriving Trades" | "Greedy Goblin" | "Scholar of Arcadia"
-        | "Junk Golem" => 2.0,
+        Card::Kingslayer | Card::GalacticCollapse | Card::MeteorShower | Card::OmegaDefender | Card::Banish => 7.5,
+        Card::TimelessChampion | Card::SlumberingDragon | Card::TheGodrays | Card::AlphaDefender
+        | Card::WartornBarbarian => 6.5,
+        Card::FlameSpear | Card::FlashOfKnowledge | Card::TimePassage | Card::SandSpear | Card::ChainedDragon
+        | Card::Minotaur | Card::ManaSlice => 5.5,
+        Card::ShacklingChains | Card::ThrivingTrades | Card::GreedyGoblin | Card::ScholarOfArcadia
+        | Card::JunkGolem => 2.0,
         _ => 4.0,
     }
 }
@@ -77,27 +77,28 @@ pub(crate) fn patron_threat(gs: &GameState, pt: &Patron) -> f32 {
         return base / (pt.slumber_counters + 1).max(1) as f32;
     }
     let mut s = pt.current_attack(gs) as f32 * 2.2 + pt.vitality as f32 * 0.9;
-    if pt.has_keyword(Keywords::CLEAVING) {
+    let kw = pt.keyword_mask();
+    if kw & Keywords::CLEAVING != 0 {
         s += 3.0;
     }
-    if pt.has_keyword(Keywords::FIRST_STRIKE) {
+    if kw & Keywords::FIRST_STRIKE != 0 {
         s += 2.0;
     }
-    if pt.has_keyword(Keywords::VINDICATOR) {
+    if kw & Keywords::VINDICATOR != 0 {
         s += 2.0;
     }
-    if pt.has_keyword(Keywords::SPELLGUARD) {
+    if kw & Keywords::SPELLGUARD != 0 {
         s += 2.0;
     }
-    match pt.name() {
-        "Timeline Remnant" => s += 4.5,
-        "Wartorn Barbarian" => s += 3.5 + pt.plus_counters as f32 * 1.5,
-        "Chained Dragon" => s += 3.5,
-        "Fruit of Eternality" => s += 2.5,
-        "Destroyer of Timelines" => s += 2.0,
+    match pt.id {
+        Card::TimelineRemnant => s += 4.5,
+        Card::WartornBarbarian => s += 3.5 + pt.plus_counters as f32 * 1.5,
+        Card::ChainedDragon => s += 3.5,
+        Card::FruitOfEternality => s += 2.5,
+        Card::DestroyerOfTimelines => s += 2.0,
         _ => {}
     }
-    if pt.has_keyword(Keywords::FEEBLE) {
+    if kw & Keywords::FEEBLE != 0 {
         s -= 1.0;
     }
     s
@@ -487,7 +488,7 @@ fn score_single_block(
     let atk_dies =
         !info.is_hero && !(atk_fs && blk_dies) && (blk_dmg - h).max(0) >= info.vitality;
 
-    let chained_bonus = if blk.name() == "Chained Dragon" && atk_dmg > 0 {
+    let chained_bonus = if blk.id == Card::ChainedDragon && atk_dmg > 0 {
         (atk_dmg - h).clamp(0, 3) as f32 * 1.3
     } else {
         0.0
@@ -502,7 +503,7 @@ fn score_single_block(
         && gs.players[opp]
             .weapon
             .as_ref()
-            .is_some_and(|w| w.name() == "Sand Spear")
+            .is_some_and(|w| w.id == Card::SandSpear)
     {
         blk_loss += patron_threat(gs, blk) * 0.6;
     }
@@ -1324,10 +1325,9 @@ fn score_card_play(
     let opp = 1 - pidx;
     let p_opp = &gs.players[opp];
     let d = c.def();
-    let name = d.name;
     let h = gs.hardened_amount();
 
-    if name == "Prismatic Crystal" {
+    if c.id == Card::PrismaticCrystal {
         let hold = hold_mana_budget(gs, pidx);
         return if should_use_prismatic_crystal(gs, pidx, hold) {
             1.5
@@ -1336,10 +1336,10 @@ fn score_card_play(
         };
     }
 
-    if name == "Displaced Warrior" && alt_mode == 1 {
+    if c.id == Card::DisplacedWarrior && alt_mode == 1 {
         return if gs.turn_number <= 6 { 9.0 } else { 5.5 };
     }
-    if name == "Greedy Goblin" && alt_mode == 2 {
+    if c.id == Card::GreedyGoblin && alt_mode == 2 {
         return 7.2;
     }
 
@@ -1348,39 +1348,39 @@ fn score_card_play(
     if hold > 0 {
         let (col, gray) = hand_cast_cost(gs, pidx, c.id, alt_mode).unwrap_or((0, 0));
         let exempt = matches!(
-            name,
-            "Galactic Collapse"
-                | "Meteor Shower"
-                | "Lightning"
-                | "Scholar of Arcadia"
-                | "Clairvoyant Mage"
-                | "Null Golem"
-                | "Ancient Prophecy"
-                | "The Godrays"
-                | "Timeless Champion"
-                | "Slumbering Dragon"
-                | "Eclipse the Sun"
-                | "Sand Spear"
-                | "Destroyer of Timelines"
+            c.id,
+            Card::GalacticCollapse
+                | Card::MeteorShower
+                | Card::Lightning
+                | Card::ScholarOfArcadia
+                | Card::ClairvoyantMage
+                | Card::NullGolem
+                | Card::AncientProphecy
+                | Card::TheGodrays
+                | Card::TimelessChampion
+                | Card::SlumberingDragon
+                | Card::EclipseTheSun
+                | Card::SandSpear
+                | Card::DestroyerOfTimelines
         );
         let late_soft_hold = matches!(
-            name,
-            "Clairvoyant Mage" | "Null Golem" | "Ancient Prophecy"
+            c.id,
+            Card::ClairvoyantMage | Card::NullGolem | Card::AncientProphecy
         ) && p.sources_total >= 5;
         if (!exempt || late_soft_hold) && p.available_total_mana() - (col + gray) < hold {
             return -10.0;
         }
     }
 
-    match name {
-        "Destroyer of Timelines" => {
+    match c.id {
+        Card::DestroyerOfTimelines => {
             if p.main_deck.len() <= 10 {
                 22.0
             } else {
                 10.2
             }
         }
-        "Entropic Reversal" => {
+        Card::EntropicReversal => {
             if (p.main_deck.len() <= 1 && p.graveyard.len() >= 10)
                 || (p.main_deck.is_empty() && p.graveyard.len() >= 4)
             {
@@ -1389,8 +1389,8 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Slumbering Dragon" => 11.5,
-        "Eclipse the Sun" => {
+        Card::SlumberingDragon => 11.5,
+        Card::EclipseTheSun => {
             let my_pw: i32 = p
                 .board
                 .iter()
@@ -1409,8 +1409,8 @@ fn score_card_play(
                 -10.0
             }
         }
-        "The Godrays" => {
-            if p.nodes.iter().any(|n| n.name() == "The Godrays") {
+        Card::TheGodrays => {
+            if p.nodes.iter().any(|n| n.id == Card::TheGodrays) {
                 return -10.0;
             }
             if p_opp.color == Faction::Legion || p_opp.board.len() >= 2 || p.vitality <= 20 {
@@ -1419,8 +1419,8 @@ fn score_card_play(
                 4.0
             }
         }
-        "Shifting Entropy" => {
-            if p.nodes.iter().any(|n| n.name() == "Shifting Entropy") {
+        Card::ShiftingEntropy => {
+            if p.nodes.iter().any(|n| n.id == Card::ShiftingEntropy) {
                 return -10.0;
             }
             if p_opp.color == Faction::Arcadia
@@ -1431,11 +1431,11 @@ fn score_card_play(
                 4.5
             }
         }
-        "Warped Reality" => {
+        Card::WarpedReality => {
             if gs
                 .arena
                 .as_ref()
-                .is_some_and(|a| a.name() == "Warped Reality")
+                .is_some_and(|a| a.id == Card::WarpedReality)
             {
                 return -10.0;
             }
@@ -1445,15 +1445,15 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Sand Spear" => {
-            if p.weapon.as_ref().is_some_and(|w| w.name() == "Sand Spear") {
+        Card::SandSpear => {
+            if p.weapon.as_ref().is_some_and(|w| w.id == Card::SandSpear) {
                 -10.0
             } else {
                 9.8
             }
         }
-        "Kingslayer" => {
-            if p.weapon.as_ref().is_some_and(|w| w.name() == "Kingslayer") {
+        Card::Kingslayer => {
+            if p.weapon.as_ref().is_some_and(|w| w.id == Card::Kingslayer) {
                 return -10.0;
             }
             let rem_atk = 5 - c.wither_penalty;
@@ -1465,14 +1465,14 @@ fn score_card_play(
                 10.0 + rem_atk as f32
             }
         }
-        "Crimson Stained Axe" => {
+        Card::CrimsonStainedAxe => {
             if p.weapon.is_some() {
                 -10.0
             } else {
                 10.5
             }
         }
-        "Drakespotter" => {
+        Card::Drakespotter => {
             let has_dragon = p.main_deck.iter().any(|dc| dc.def().is_dragon);
             if !has_dragon {
                 return 6.0;
@@ -1480,7 +1480,7 @@ fn score_card_play(
             let has_sd = p
                 .board
                 .iter()
-                .any(|pt| pt.name() == "Scarlet Defect" && !pt.is_asleep() && !pt.tapped);
+                .any(|pt| pt.id == Card::ScarletDefect && !pt.is_asleep() && !pt.tapped);
             let avail = p.available_total_mana();
             if avail >= 6 || (avail == 5 && has_sd) {
                 11.8
@@ -1490,15 +1490,15 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Timeless Champion" => 11.0,
-        "Timeline Remnant" => {
+        Card::TimelessChampion => 11.0,
+        Card::TimelineRemnant => {
             if p_opp.color == Faction::Arcadia {
                 9.8
             } else {
                 7.2
             }
         }
-        "Sentinel of Ritual" => {
+        Card::SentinelOfRitual => {
             if gs.flags.sentinel_targets_sleeping
                 && p.board.iter().any(|pt| pt.slumber_counters > 0)
             {
@@ -1513,39 +1513,39 @@ fn score_card_play(
                 6.2
             }
         }
-        "Dustbound Scavenger" => 7.8,
-        "Embalmed Corpse" => 7.6,
-        "Fruit of Eternality" => {
+        Card::DustboundScavenger => 7.8,
+        Card::EmbalmedCorpse => 7.6,
+        Card::FruitOfEternality => {
             if p_opp.color == Faction::Legion {
                 7.5
             } else {
                 5.8
             }
         }
-        "Displaced Warrior" => 8.5,
-        "Greedy Goblin" => 5.2,
-        "Crimson Cavalier" => 8.4,
-        "Scarlet Defect" => {
+        Card::DisplacedWarrior => 8.5,
+        Card::GreedyGoblin => 5.2,
+        Card::CrimsonCavalier => 8.4,
+        Card::ScarletDefect => {
             if gs.turn_number <= 3 {
                 7.6
             } else {
                 4.5
             }
         }
-        "Farmer of the Prairie" => {
+        Card::FarmerOfThePrairie => {
             if gs.turn_number <= 5 {
                 7.8
             } else {
                 4.5
             }
         }
-        "Scarlet Vanguard" => 7.8,
-        "Heedless Legionnaire" => 9.4,
-        "Chained Dragon" => 9.5,
-        "Scarlet Outrider" => 9.8,
-        "Minotaur" => 11.2,
-        "Wartorn Barbarian" => 10.5,
-        "Scorn" => {
+        Card::ScarletVanguard => 7.8,
+        Card::HeedlessLegionnaire => 9.4,
+        Card::ChainedDragon => 9.5,
+        Card::ScarletOutrider => 9.8,
+        Card::Minotaur => 11.2,
+        Card::WartornBarbarian => 10.5,
+        Card::Scorn => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
             };
@@ -1554,22 +1554,22 @@ fn score_card_play(
             }
             let pt = &gs.players[tp].board[i];
             let dmg6 = (6 - h).max(0);
-            match pt.name() {
-                "Chained Dragon" if pt.vitality > dmg6 => 12.0,
-                "Wartorn Barbarian" if pt.vitality > dmg6 => 10.0,
-                "Greedy Goblin" if pt.attacked_this_turn > 0 && p.hand.len() <= 4 => 7.8,
+            match pt.id {
+                Card::ChainedDragon if pt.vitality > dmg6 => 12.0,
+                Card::WartornBarbarian if pt.vitality > dmg6 => 10.0,
+                Card::GreedyGoblin if pt.attacked_this_turn > 0 && p.hand.len() <= 4 => 7.8,
                 _ => -10.0,
             }
         }
-        "Flurry" => {
+        Card::Flurry => {
             if p.vitality <= 3 {
                 return -10.0;
             }
             let enr = p.board.iter().any(|pt| {
                 !pt.is_asleep()
                     && matches!(
-                        pt.name(),
-                        "Scarlet Vanguard" | "Wartorn Barbarian" | "Chained Dragon"
+                        pt.id,
+                        Card::ScarletVanguard | Card::WartornBarbarian | Card::ChainedDragon
                     )
             });
             let kills = p_opp
@@ -1584,7 +1584,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Decapitate" => {
+        Card::Decapitate => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
             };
@@ -1599,8 +1599,8 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Shackling Chains" => -10.0,
-        "Spoils of War" => {
+        Card::ShacklingChains => -10.0,
+        Card::SpoilsOfWar => {
             if p.board.iter().any(|pt| pt.is_damaged()) {
                 9.6
             } else if p.available_total_mana() >= 5 || p.hand.len() <= 2 {
@@ -1609,14 +1609,14 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Flame Spear" => {
+        Card::FlameSpear => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
             };
             let pt = &gs.players[tp].board[i];
             let eff = (FLAME_SPEAR_DAMAGE - h).max(0);
             if tp == pidx {
-                if pt.name() == "Chained Dragon"
+                if pt.id == Card::ChainedDragon
                     && pt.vitality > eff
                     && ((3 - h).max(0) >= p_opp.vitality
                         || p_opp.board.iter().any(|x| x.shackle_counters > 0))
@@ -1628,7 +1628,7 @@ fn score_card_play(
                 }
                 return -20.0;
             }
-            if pt.name() == "Chained Dragon" {
+            if pt.id == Card::ChainedDragon {
                 return -10.0;
             }
             let th = patron_threat(gs, pt);
@@ -1638,8 +1638,8 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Death Ward" => {
-            if p.runes.iter().any(|r| r.name() == "Death Ward") {
+        Card::DeathWard => {
+            if p.runes.iter().any(|r| r.id == Card::DeathWard) {
                 return -10.0;
             }
             if p.vitality <= 18 || p.available_total_mana() >= 6 {
@@ -1648,7 +1648,7 @@ fn score_card_play(
                 3.5
             }
         }
-        "Time Passage" => {
+        Card::TimePassage => {
             if (p.main_deck.len() as i32) < gs.flags.time_passage_min_deck {
                 return -10.0;
             }
@@ -1675,37 +1675,37 @@ fn score_card_play(
                 return -20.0;
             }
             let pt = &gs.players[tp].board[i];
-            if pt.name() == "Chained Dragon" || pt.vitality > dmg {
+            if pt.id == Card::ChainedDragon || pt.vitality > dmg {
                 return -10.0;
             }
             9.4 + patron_threat(gs, pt) * 0.05
         }
-        "Thriving Trades" => {
+        Card::ThrivingTrades => {
             if p.main_deck.len() >= 2 && (p.hand.len() <= 3 || is_control_ankhena(p)) {
                 5.0
             } else {
                 -10.0
             }
         }
-        "Scholar of Arcadia" => {
+        Card::ScholarOfArcadia => {
             if gs.turn_number <= 3 {
                 7.4
             } else {
                 4.0
             }
         }
-        "Manaborn Centipede" => 6.2,
-        "Chromatic Golem" => 5.5,
-        "Clairvoyant Mage" => 8.8,
-        "Null Golem" => 8.6,
-        "Beta Defender" => {
+        Card::ManabornCentipede => 6.2,
+        Card::ChromaticGolem => 5.5,
+        Card::ClairvoyantMage => 8.8,
+        Card::NullGolem => 8.6,
+        Card::BetaDefender => {
             if p_opp.board.is_empty() && p.sources_total >= 4 {
                 4.5
             } else {
                 -10.0
             }
         }
-        "Omega Defender" => {
+        Card::OmegaDefender => {
             let spells_gy = p
                 .graveyard
                 .iter()
@@ -1717,8 +1717,8 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Mana Shield" => -10.0,
-        "Mana Slice" => {
+        Card::ManaShield => -10.0,
+        Card::ManaSlice => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
             };
@@ -1726,13 +1726,13 @@ fn score_card_play(
                 return -20.0;
             }
             let pt = &gs.players[tp].board[i];
-            if pt.name() == "Chained Dragon" || pt.vitality > (2 - h).max(0) {
+            if pt.id == Card::ChainedDragon || pt.vitality > (2 - h).max(0) {
                 return -10.0;
             }
-            let slices = p.hand.iter().filter(|hc| hc.name() == "Mana Slice").count();
+            let slices = p.hand.iter().filter(|hc| hc.id == Card::ManaSlice).count();
             let priority_tgt = matches!(
-                pt.name(),
-                "Timeline Remnant" | "Fruit of Eternality" | "Farmer of the Prairie" | "Clairvoyant Mage"
+                pt.id,
+                Card::TimelineRemnant | Card::FruitOfEternality | Card::FarmerOfThePrairie | Card::ClairvoyantMage
             );
             if gs.has_timeline_remnant(opp)
                 || priority_tgt
@@ -1744,14 +1744,14 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Mind Scramble" => {
+        Card::MindScramble => {
             if p_opp.main_deck.len() >= 2 {
                 5.8
             } else {
                 -10.0
             }
         }
-        "Repress" => {
+        Card::Repress => {
             if p.hand.len() < 3 {
                 return -10.0;
             }
@@ -1768,7 +1768,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Retrospection" => {
+        Card::Retrospection => {
             if target_kind != 7 {
                 return -10.0;
             }
@@ -1784,14 +1784,14 @@ fn score_card_play(
             if p.available_total_mana() - 2 < need_more {
                 return -10.0;
             }
-            match sp.name() {
-                "Banish" if best_banish_target(gs, pidx, 7.0).is_none() => return -10.0,
-                "Meteor Shower" | "Galactic Collapse" if p_opp.board.len() < 2 => return -10.0,
+            match sp.id {
+                Card::Banish if best_banish_target(gs, pidx, 7.0).is_none() => return -10.0,
+                Card::MeteorShower | Card::GalacticCollapse if p_opp.board.len() < 2 => return -10.0,
                 _ => {}
             }
             8.0 + card_keep_value(gs, pidx, sp) * 0.3
         }
-        "Ancient Prophecy" => {
+        Card::AncientProphecy => {
             let Some((tp, i)) = gs.find_patron(target_uid) else {
                 return -10.0;
             };
@@ -1799,7 +1799,7 @@ fn score_card_play(
                 return -20.0;
             }
             let pt = &gs.players[tp].board[i];
-            if pt.name() == "Chained Dragon" || pt.vitality > (6 - h).max(0) {
+            if pt.id == Card::ChainedDragon || pt.vitality > (6 - h).max(0) {
                 return -10.0;
             }
             let th = patron_threat(gs, pt);
@@ -1809,15 +1809,15 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Flash of Knowledge" => {
+        Card::FlashOfKnowledge => {
             if p.hand.len() <= 3 || p.available_total_mana() >= 8 || gs.has_timeline_remnant(opp) {
                 6.2
             } else {
                 -10.0
             }
         }
-        "Lightning" => {
-            if gs.arena.as_ref().is_some_and(|a| a.name() == "Lightning") {
+        Card::Lightning => {
+            if gs.arena.as_ref().is_some_and(|a| a.id == Card::Lightning) {
                 return -10.0;
             }
             let min_hp = if p_opp.color == Faction::Legion {
@@ -1831,7 +1831,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Banish" => {
+        Card::Banish => {
             if target_pidx == pidx as i32 && target_kind >= 2 {
                 return -20.0;
             }
@@ -1841,7 +1841,7 @@ fn score_card_play(
                     _ => return -20.0,
                 },
                 3 => p_opp.weapon.as_ref().map_or(-20.0, |w| {
-                    if w.name() == "Kingslayer" {
+                    if w.id == Card::Kingslayer {
                         15.0
                     } else {
                         11.0
@@ -1852,7 +1852,7 @@ fn score_card_play(
                     .iter()
                     .find(|n| n.uid == target_uid)
                     .map_or(-20.0, |n| {
-                        if matches!(n.name(), "The Godrays" | "Shifting Entropy") {
+                        if matches!(n.id, Card::TheGodrays | Card::ShiftingEntropy) {
                             8.5
                         } else {
                             5.0
@@ -1867,7 +1867,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Meteor Shower" => {
+        Card::MeteorShower => {
             let opp_awake: Vec<&Patron> = p_opp.board.iter().filter(|pt| !pt.is_asleep()).collect();
             let opp_atk: i32 = opp_awake.iter().map(|pt| pt.current_attack(gs)).sum();
             if opp_awake.len() >= 2
@@ -1879,7 +1879,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Eternal Slumber" => {
+        Card::EternalSlumber => {
             let my_sleep: f32 = p
                 .board
                 .iter()
@@ -1903,7 +1903,7 @@ fn score_card_play(
                 -10.0
             }
         }
-        "Galactic Collapse" => {
+        Card::GalacticCollapse => {
             let opp_val: f32 = p_opp
                 .board
                 .iter()
@@ -1966,11 +1966,11 @@ fn attack_value(gs: &GameState, pidx: usize) -> f32 {
         .sum();
 
     let weapon_atk = match p.weapon.as_ref() {
-        Some(w) if w.name() == "Kingslayer" || p.hero_attacks_this_turn == 0 => {
-            let safe = match w.name() {
-                "Crimson Stained Axe" => {
+        Some(w) if w.id == Card::Kingslayer || p.hero_attacks_this_turn == 0 => {
+            let safe = match w.id {
+                Card::CrimsonStainedAxe => {
                     let net_self = (gs.flags.axe_self_dmg - h).max(0);
-                    let death_ward = p.runes.iter().any(|r| r.name() == "Death Ward");
+                    let death_ward = p.runes.iter().any(|r| r.id == Card::DeathWard);
                     !(net_self >= p.vitality && !death_ward)
                         && (n_blockers == 0
                             || (w.attack - h).max(0) >= p_opp.vitality
@@ -1980,7 +1980,7 @@ fn attack_value(gs: &GameState, pidx: usize) -> f32 {
                                     && (b.current_attack(gs) - h).max(0) <= 4
                             }))
                 }
-                "Sand Spear" => true,
+                Card::SandSpear => true,
                 _ => true,
             };
             if safe {
@@ -2021,7 +2021,7 @@ fn hero_attack_patron_value(gs: &GameState, pidx: usize, target_uid: u32) -> f32
     if clean_fs_kill {
         return patron_threat(gs, pt) + 4.0;
     }
-    if w.name() == "Sand Spear" && w.has_keyword(Keywords::FIRST_STRIKE) {
+    if w.id == Card::SandSpear && w.has_keyword(Keywords::FIRST_STRIKE) {
         return patron_threat(gs, pt) + 3.5;
     }
     let retal = (pt.current_attack(gs) - h).max(0);
@@ -2043,22 +2043,22 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             let Some((p, i)) = gs.find_patron(patron_uid) else {
                 return -10.0;
             };
-            match gs.players[p].board[i].name() {
-                "Fruit of Eternality" => {
+            match gs.players[p].board[i].id {
+                Card::FruitOfEternality => {
                     if gs.players[pidx].vitality <= 27 {
                         14.0
                     } else {
                         -10.0
                     }
                 }
-                "Scarlet Defect" | "Chromatic Golem" => {
+                Card::ScarletDefect | Card::ChromaticGolem => {
                     if should_tap_mana_dork(gs, pidx, true) {
                         0.5
                     } else {
                         -10.0
                     }
                 }
-                "Farmer of the Prairie" => {
+                Card::FarmerOfThePrairie => {
                     if should_tap_mana_dork(gs, pidx, false) {
                         0.5
                     } else {
@@ -2132,7 +2132,7 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             if hold > 0 && p.available_total_mana() - 2 < hold {
                 return -10.0;
             }
-            if !p.hand.iter().any(|hc| hc.name() == "Flame Spear") {
+            if !p.hand.iter().any(|hc| hc.id == Card::FlameSpear) {
                 return -10.0;
             }
             let opp_count = targets
@@ -2144,7 +2144,7 @@ pub fn action_value(gs: &GameState, pidx: usize, act: &Action) -> f32 {
             }
             let own_cd = targets.iter().any(|&u| {
                 gs.find_patron(u)
-                    .is_some_and(|(tp, i)| tp == pidx && gs.players[tp].board[i].name() == "Chained Dragon")
+                    .is_some_and(|(tp, i)| tp == pidx && gs.players[tp].board[i].id == Card::ChainedDragon)
             });
             if own_cd {
                 11.5
