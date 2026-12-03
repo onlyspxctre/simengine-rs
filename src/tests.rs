@@ -1462,4 +1462,18 @@ mod rules {
         assert_eq!(gs.players[0].exile.len(), 1);
         assert_eq!(gs.players[0].exile[0].name(), "Junk Golem");
     }
+
+    #[test]
+    fn feeble_blocker_is_forced_onto_profitable_attacker() {
+        let mut gs = dummy();
+        // Attacker has a 4/3 patron; defender has Embalmed Corpse (1/4 Feeble) and NoResp (won't voluntarily block).
+        place(&mut gs, 0, "Timeline Remnant", 4, 3, 0, false);
+        place(&mut gs, 1, "Embalmed Corpse", 1, 4, 0, false);
+        let p1_vit_before = gs.players[1].vitality;
+        attack(&mut gs, &NoResp, &NoResp);
+        // Embalmed Corpse was forced to block, died, dealt 1 back, and shielded defender hero from 4 damage.
+        assert!(gs.players[1].board.is_empty());
+        assert_eq!(gs.players[0].board[0].vitality, 2);
+        assert_eq!(gs.players[1].vitality, p1_vit_before);
+    }
 }

@@ -1473,10 +1473,10 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
     // assignments[attacker_index] = Some(blocker_uid)
     let mut assignments: Vec<Option<u32>> = vec![None; attackers.len()];
     let mut used_blockers: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    // Simple attacker policy for forced blocks: for each Vindicator attacker,
-    // force the highest-threat legal enemy patron; for Feeble blockers, the
-    // attacker may pull them in front of a profitable attacker. We approximate
-    // the Python heuristic: Vindicator forces the biggest enemy it can face.
+    // Simple attacker policy for forced blocks:
+    // 1) Each Vindicator attacker forces the highest-threat legal enemy patron.
+    // 2) Feeble blockers may be pulled onto any non-Menacing patron attacker
+    //    that kills them safely and survives (matching Python's choose_forced_blocks).
     for (k, info) in infos.iter().enumerate() {
         let is_vind = info.keywords & Keywords::VINDICATOR != 0;
         let is_men = info.keywords & Keywords::MENACING != 0;
@@ -1486,6 +1486,39 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
                 .board
                 .iter()
                 .filter(|p| p.can_be_forced_to_block() && !used_blockers.contains(&p.uid))
+                .max_by_key(|p| p.current_attack(gs) * 2 + p.vitality);
+            if let Some(c) = cand {
+                assignments[k] = Some(c.uid);
+                used_blockers.insert(c.uid);
+            }
+        }
+    }
+    let has_feeble = gs.players[def]
+        .board
+        .iter()
+        .any(|p| p.can_be_forced_to_block() && p.has_keyword(Keywords::FEEBLE) && !used_blockers.contains(&p.uid));
+    if has_feeble {
+        let h_pre = gs.hardened_amount();
+        for (k, info) in infos.iter().enumerate() {
+            if assignments[k].is_some() || info.is_hero || (info.keywords & Keywords::MENACING != 0) {
+                continue;
+            }
+            let Some((ap, ai)) = gs.find_patron(info.uid) else {
+                continue;
+            };
+            let atk_vit = gs.players[ap].board[ai].vitality;
+            let atk_dmg = info.attack;
+            let atk_fs = info.keywords & Keywords::FIRST_STRIKE != 0;
+            let cand = gs.players[def]
+                .board
+                .iter()
+                .filter(|p| {
+                    p.can_be_forced_to_block()
+                        && p.has_keyword(Keywords::FEEBLE)
+                        && !used_blockers.contains(&p.uid)
+                        && p.vitality <= (atk_dmg - h_pre).max(0)
+                        && (atk_fs || p.current_attack(gs) < atk_vit + h_pre)
+                })
                 .max_by_key(|p| p.current_attack(gs) * 2 + p.vitality);
             if let Some(c) = cand {
                 assignments[k] = Some(c.uid);
