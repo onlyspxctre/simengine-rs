@@ -14,6 +14,8 @@ pub mod mcts_agent;
 pub mod flatmc_agent;
 pub mod fastflatmc_agent;
 pub mod wideflatmc_agent;
+pub mod nn_obs;
+pub mod neural_agent;
 #[cfg(test)]
 mod tests;
 
@@ -236,6 +238,7 @@ fn run_one(
     flags: Flags,
     overrides: &std::collections::HashMap<CardId, crate::state::CardOverride>,
     lin_w: Option<[f32; 21]>,
+    nn_w: Option<&std::sync::Arc<crate::neural_agent::NeuralWeights>>,
     seed: u64,
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
@@ -252,6 +255,13 @@ fn run_one(
             4 => Box::new(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             5 => Box::new(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             6 => Box::new(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            7 => {
+                if let Some(w) = nn_w {
+                    Box::new(crate::neural_agent::NeuralPolicy { weights: std::sync::Arc::clone(w) })
+                } else {
+                    Box::new(HeuristicPolicy)
+                }
+            }
             _ => Box::new(HeuristicPolicy),
         }
     };
@@ -264,7 +274,7 @@ fn run_one(
 /// (deck0 dict, color0, agent0, deck1 dict, color1, agent1, seed). flags shared.
 /// Returns a list of winning seat indices (0/1).
 #[pyfunction]
-#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None, overrides=None, linear_weights=None))]
+#[pyo3(signature = (deck0, color0, agent0, deck1, color1, agent1, seeds, flags=None, overrides=None, linear_weights=None, neural_weights=None))]
 #[allow(clippy::too_many_arguments)]
 fn play_batch(
     py: Python<'_>,
@@ -278,6 +288,7 @@ fn play_batch(
     flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
     overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
     linear_weights: Option<Vec<f32>>,
+    neural_weights: Option<Vec<f32>>,
 ) -> PyResult<Vec<usize>> {
     let d0 = parse_deck(deck0)?;
     let d1 = parse_deck(deck1)?;
@@ -293,10 +304,17 @@ fn play_batch(
         }
         _ => None,
     };
+    let nn_w: Option<std::sync::Arc<crate::neural_agent::NeuralWeights>> = match neural_weights {
+        Some(v) => Some(std::sync::Arc::new(
+            crate::neural_agent::NeuralWeights::from_f32_slice(&v, crate::nn_obs::card_vocab_size())
+                .map_err(pyo3::exceptions::PyValueError::new_err)?,
+        )),
+        None => None,
+    };
     let results = py.detach(|| {
         seeds
             .par_iter()
-            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, &ovr, lin_w, s))
+            .map(|&s| run_one(&d0, c0, agent0, &d1, c1, agent1, flags, &ovr, lin_w, nn_w.as_ref(), s))
             .collect::<Vec<usize>>()
     });
     Ok(results)
@@ -396,11 +414,91 @@ fn collect_features(
     Ok((feats, labels))
 }
 
+#[pyfunction]
+fn nn_vocab_size() -> usize {
+    crate::nn_obs::card_vocab_size()
+}
+
+#[pyfunction]
+#[pyo3(signature = (weights_bytes, decks, n_games, opp_mode=99, base_seed=1, gamma=0.99, gae_lam=0.95, flags=None, overrides=None))]
+#[allow(clippy::too_many_arguments)]
+fn collect_ppo_rollout<'py>(
+    py: Python<'py>,
+    weights_bytes: &[u8],
+    decks: Vec<(Py<pyo3::types::PyDict>, String)>,
+    n_games: usize,
+    opp_mode: u8,
+    base_seed: u64,
+    gamma: f32,
+    gae_lam: f32,
+    flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+    overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    use pyo3::types::{PyBytes, PyDict};
+    if weights_bytes.len() % 4 != 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err("weights_bytes len must be multiple of 4"));
+    }
+    let f32s: Vec<f32> = weights_bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let weights = std::sync::Arc::new(
+        crate::neural_agent::NeuralWeights::from_f32_slice(&f32s, crate::nn_obs::card_vocab_size())
+            .map_err(pyo3::exceptions::PyValueError::new_err)?,
+    );
+    let mut specs = Vec::with_capacity(decks.len());
+    for (d, c) in decks {
+        specs.push(crate::neural_agent::DeckSpec {
+            cards: parse_deck(d.bind(py))?,
+            color: parse_color(&c),
+        });
+    }
+    let fl = flags_from_dict(flags);
+    let ovr = overrides_from_dict(overrides)?;
+    let b = py.detach(|| {
+        crate::neural_agent::collect_ppo_rollout(
+            weights, &specs, fl, &ovr, n_games, opp_mode, base_seed, gamma, gae_lam,
+        )
+    });
+
+    let d = PyDict::new(py);
+    let f32_bytes = |v: &[f32]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) };
+        PyBytes::new(py, slice).unbind()
+    };
+    let u16_bytes = |v: &[u16]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2) };
+        PyBytes::new(py, slice).unbind()
+    };
+    let u32_bytes = |v: &[u32]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) };
+        PyBytes::new(py, slice).unbind()
+    };
+    d.set_item("scalars", f32_bytes(&b.scalars))?;
+    d.set_item("toks", u16_bytes(&b.toks))?;
+    d.set_item("hand_feats", f32_bytes(&b.hand_feats))?;
+    d.set_item("my_board_feats", f32_bytes(&b.my_board_feats))?;
+    d.set_item("opp_board_feats", f32_bytes(&b.opp_board_feats))?;
+    d.set_item("act_toks", u16_bytes(&b.act_toks))?;
+    d.set_item("act_feats", f32_bytes(&b.act_feats))?;
+    d.set_item("act_counts", u32_bytes(&b.act_counts))?;
+    d.set_item("chosen", u32_bytes(&b.chosen))?;
+    d.set_item("old_logp", f32_bytes(&b.old_logp))?;
+    d.set_item("rets", f32_bytes(&b.rets))?;
+    d.set_item("advs", f32_bytes(&b.advs))?;
+    d.set_item("n_steps", b.n_steps)?;
+    d.set_item("ppo_wins", b.ppo_wins)?;
+    d.set_item("n_games", b.n_games)?;
+    Ok(d.unbind())
+}
+
 #[pymodule]
 fn sim_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_function(wrap_pyfunction!(dump_cards, m)?)?;
     m.add_function(wrap_pyfunction!(play_batch, m)?)?;
     m.add_function(wrap_pyfunction!(collect_features, m)?)?;
+    m.add_function(wrap_pyfunction!(nn_vocab_size, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_ppo_rollout, m)?)?;
     Ok(())
 }

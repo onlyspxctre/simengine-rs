@@ -1,5 +1,7 @@
 /target
 .venv/
+.venv-rl/
 *.so
+*.pt
 __pycache__/
 *.pyc
