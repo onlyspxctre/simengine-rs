@@ -5,11 +5,98 @@
 //! `32 -> 16 -> 1` clipped-ReLU MLP trained via Bradley-Terry distillation on
 //! `FastFlatMC-lin` move rankings.
 
+use std::ops::Deref;
+use std::sync::Arc;
+
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::linear_agent::{choose_scored_action, extract_features};
 use crate::nnue_weights::{NnueWeights, DEFAULT_NNUE, H1, H2, N_CARDS, N_DENSE, N_SPARSE};
 use crate::state::GameState;
 use crate::types::CardId;
+
+/// Borrowed static or dynamically loaded NNUE weights.
+#[derive(Clone)]
+pub enum NnueRef {
+    Static(&'static NnueWeights),
+    Owned(Arc<NnueWeights>),
+}
+
+impl Deref for NnueRef {
+    type Target = NnueWeights;
+    #[inline]
+    fn deref(&self) -> &NnueWeights {
+        match self {
+            NnueRef::Static(w) => w,
+            NnueRef::Owned(w) => w,
+        }
+    }
+}
+
+pub const fn nnue_expected_len() -> usize {
+    N_SPARSE * H1 + N_DENSE * H1 + H1 + H2 * H1 + H2 + H2 + 1 + H2 * H1 + H2 + H2 + 1
+}
+
+/// Deserialize flat `f32` NNUE weights produced by `bootstrap_nnue.py` / `train_nnue.py`.
+pub fn nnue_from_f32_slice(data: &[f32]) -> Result<NnueWeights, String> {
+    let exp = nnue_expected_len();
+    if data.len() != exp {
+        return Err(format!("NnueWeights len mismatch: got {}, expected {}", data.len(), exp));
+    }
+    let mut off = 0usize;
+    let mut emb = [[0.0f32; H1]; N_SPARSE];
+    for row in &mut emb {
+        row.copy_from_slice(&data[off..off + H1]);
+        off += H1;
+    }
+    let mut dense1 = [[0.0f32; H1]; N_DENSE];
+    for row in &mut dense1 {
+        row.copy_from_slice(&data[off..off + H1]);
+        off += H1;
+    }
+    let mut b1 = [0.0f32; H1];
+    b1.copy_from_slice(&data[off..off + H1]);
+    off += H1;
+    let mut w2 = [[0.0f32; H1]; H2];
+    for row in &mut w2 {
+        row.copy_from_slice(&data[off..off + H1]);
+        off += H1;
+    }
+    let mut b2 = [0.0f32; H2];
+    b2.copy_from_slice(&data[off..off + H2]);
+    off += H2;
+    let mut w3 = [0.0f32; H2];
+    w3.copy_from_slice(&data[off..off + H2]);
+    off += H2;
+    let b3 = data[off];
+    off += 1;
+    let mut w2_val = [[0.0f32; H1]; H2];
+    for row in &mut w2_val {
+        row.copy_from_slice(&data[off..off + H1]);
+        off += H1;
+    }
+    let mut b2_val = [0.0f32; H2];
+    b2_val.copy_from_slice(&data[off..off + H2]);
+    off += H2;
+    let mut w_val = [0.0f32; H2];
+    w_val.copy_from_slice(&data[off..off + H2]);
+    off += H2;
+    let b_val = data[off];
+    off += 1;
+    debug_assert_eq!(off, exp);
+    Ok(NnueWeights {
+        emb,
+        dense1,
+        b1,
+        w2,
+        b2,
+        w3,
+        b3,
+        w2_val,
+        b2_val,
+        w_val,
+        b_val,
+    })
+}
 
 /// Populate `out` with active sparse feature IDs in `0..N_SPARSE` from `pidx`'s perspective.
 pub(crate) fn extract_sparse_into(gs: &GameState, pidx: usize, out: &mut Vec<u16>) {
@@ -66,10 +153,16 @@ pub(crate) fn extract_sparse_into(gs: &GameState, pidx: usize, out: &mut Vec<u16
     }
 }
 
-/// Compute shared hidden layer `h2` (`H2 = 16`) from `pidx`'s perspective.
+/// Compute hidden layer `h2` (`H2 = 16`) from `pidx`'s perspective for a branch `(w2, b2)`.
 /// Allocation-free via thread-local scratch buffer.
 #[inline]
-fn nnue_trunk(w: &NnueWeights, gs: &GameState, pidx: usize) -> [f32; H2] {
+fn nnue_trunk(
+    w: &NnueWeights,
+    gs: &GameState,
+    pidx: usize,
+    w2: &[[f32; H1]; H2],
+    b2: &[f32; H2],
+) -> [f32; H2] {
     std::thread_local! {
         static SPARSE_BUF: std::cell::RefCell<Vec<u16>> = std::cell::RefCell::new(Vec::with_capacity(64));
     }
@@ -100,8 +193,8 @@ fn nnue_trunk(w: &NnueWeights, gs: &GameState, pidx: usize) -> [f32; H2] {
 
     let mut h2 = [0.0f32; H2];
     for j in 0..H2 {
-        let mut z = w.b2[j];
-        let row = &w.w2[j];
+        let mut z = b2[j];
+        let row = &w2[j];
         for h in 0..H1 {
             z += row[h] * acc[h];
         }
@@ -121,24 +214,30 @@ fn dot_head(w_head: &[f32; H2], bias: f32, h2: &[f32; H2]) -> f32 {
 
 /// Ranking score (`rank_head`) for move ordering and 1-ply action selection.
 pub fn nnue_eval(w: &NnueWeights, gs: &GameState, pidx: usize) -> f32 {
-    let h2 = nnue_trunk(w, gs, pidx);
+    let h2 = nnue_trunk(w, gs, pidx, &w.w2, &w.b2);
     dot_head(&w.w3, w.b3, &h2)
 }
 
-/// Calibrated win-probability logit (`val_head`) for 6-turn rollout leaves / ISMCTS.
+/// Calibrated win-probability logit (`val_head`) using its dedicated hidden branch.
 pub fn nnue_value(w: &NnueWeights, gs: &GameState, pidx: usize) -> f32 {
-    let h2 = nnue_trunk(w, gs, pidx);
+    let h2 = nnue_trunk(w, gs, pidx, &w.w2_val, &w.b2_val);
     dot_head(&w.w_val, w.b_val, &h2)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct NnuePolicy {
-    pub weights: &'static NnueWeights,
+    pub weights: NnueRef,
+}
+
+impl NnuePolicy {
+    pub fn from_arc(weights: Arc<NnueWeights>) -> Self {
+        NnuePolicy { weights: NnueRef::Owned(weights) }
+    }
 }
 
 impl Default for NnuePolicy {
     fn default() -> Self {
-        NnuePolicy { weights: &DEFAULT_NNUE }
+        NnuePolicy { weights: NnueRef::Static(&DEFAULT_NNUE) }
     }
 }
 
@@ -148,7 +247,7 @@ impl Policy for NnuePolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        choose_scored_action(&|s, p| nnue_eval(self.weights, s, p), gs, pidx, actions)
+        choose_scored_action(&|s, p| nnue_eval(&self.weights, s, p), gs, pidx, actions)
     }
 
     fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
@@ -189,5 +288,19 @@ impl Policy for NnuePolicy {
     }
     fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
         crate::agents::heuristic_lightning_option(gs, pidx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nnue_from_f32_slice_validates_len_and_loads_val_trunk() {
+        let mut raw = vec![0.1f32; nnue_expected_len()];
+        raw[0] = 0.75;
+        let w = nnue_from_f32_slice(&raw).unwrap();
+        assert_eq!(w.emb[0][0], 0.75);
+        assert!(nnue_from_f32_slice(&raw[1..]).is_err());
     }
 }

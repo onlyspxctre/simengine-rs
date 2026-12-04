@@ -42,6 +42,7 @@ pub struct FastFlatMcPolicy {
     pub linear_rollout: bool, // use LinearPolicy (vs HeuristicPolicy) for playouts
     pub nnue_rollout: bool,   // use NnuePolicy for shortlist, playouts, and val_head leaf eval
     pub nnue_shortlist: bool, // use NnuePolicy for root shortlist (paired with linear_rollout)
+    pub nnue_weights: Option<std::sync::Arc<crate::nnue_weights::NnueWeights>>,
     pub seed: u64,
 }
 
@@ -55,6 +56,7 @@ impl Default for FastFlatMcPolicy {
             linear_rollout: false,
             nnue_rollout: false,
             nnue_shortlist: false,
+            nnue_weights: None,
             seed: 0xFA57_11C0,
         }
     }
@@ -381,14 +383,18 @@ impl Policy for FastFlatMcPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        let mk_nnue = || match &self.nnue_weights {
+            Some(w) => NnuePolicy::from_arc(std::sync::Arc::clone(w)),
+            None => NnuePolicy::default(),
+        };
         if self.nnue_rollout {
-            let n = NnuePolicy::default();
-            self.choose_eval_action(gs, pidx, actions, &n, &|s, p| nnue_eval(n.weights, s, p), &|s, p| nnue_value(n.weights, s, p))
+            let n = mk_nnue();
+            self.choose_eval_action(gs, pidx, actions, &n, &|s, p| nnue_eval(&n.weights, s, p), &|s, p| nnue_value(&n.weights, s, p))
         } else if self.linear_rollout {
             let lin = LinearPolicy::default();
             if self.nnue_shortlist {
-                let n = NnuePolicy::default();
-                self.choose_eval_action(gs, pidx, actions, &lin, &|s, p| nnue_eval(n.weights, s, p), &|s, p| score_with(&lin.weights, s, p))
+                let n = mk_nnue();
+                self.choose_eval_action(gs, pidx, actions, &lin, &|s, p| nnue_eval(&n.weights, s, p), &|s, p| score_with(&lin.weights, s, p))
             } else {
                 self.choose_eval_action(gs, pidx, actions, &lin, &|s, p| score_with(&lin.weights, s, p), &|s, p| score_with(&lin.weights, s, p))
             }

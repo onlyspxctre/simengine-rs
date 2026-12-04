@@ -19,7 +19,7 @@ use crate::fastflatmc_agent::{determinize_world, sigmoid};
 use crate::linear_agent::{heuristic_prior, is_dominated_play};
 use crate::neural_agent::NeuralWeights;
 use crate::nn_obs::{encode_actions, encode_state};
-use crate::nnue_agent::{nnue_eval, nnue_value};
+use crate::nnue_agent::{nnue_eval, nnue_value, NnueRef};
 use crate::nnue_weights::{NnueWeights, DEFAULT_NNUE};
 use crate::state::{GameState, Rng};
 use crate::types::CardId;
@@ -35,7 +35,7 @@ const DEFAULT_MAX_DEPTH: u8 = 8;
 /// Evaluator backend for `IsmctsPolicy`.
 #[derive(Clone)]
 pub enum IsmctsModel {
-    Nnue(&'static NnueWeights),
+    Nnue(NnueRef),
     CardNet(Arc<NeuralWeights>),
 }
 
@@ -389,7 +389,7 @@ pub struct IsmctsPolicy {
 impl Default for IsmctsPolicy {
     fn default() -> Self {
         IsmctsPolicy {
-            model: IsmctsModel::Nnue(&DEFAULT_NNUE),
+            model: IsmctsModel::Nnue(NnueRef::Static(&DEFAULT_NNUE)),
             worlds: DEFAULT_WORLDS,
             sims_per_world: DEFAULT_SIMS_PER_WORLD,
             c_puct: DEFAULT_C_PUCT,
@@ -404,6 +404,14 @@ impl Default for IsmctsPolicy {
 impl IsmctsPolicy {
     pub fn with_seed(seed: u64) -> Self {
         Self { seed, ..Self::default() }
+    }
+
+    pub fn with_nnue(weights: Arc<NnueWeights>, seed: u64) -> Self {
+        Self {
+            model: IsmctsModel::Nnue(NnueRef::Owned(weights)),
+            seed,
+            ..Self::default()
+        }
     }
 
     pub fn with_cardnet(weights: Arc<NeuralWeights>, seed: u64) -> Self {
@@ -424,10 +432,15 @@ impl IsmctsPolicy {
             ^ ((pidx as u64) << 56)
     }
 
-    /// Run grouped SO-ISMCTS over `safe_actions` (size >= 2) and return chosen index.
-    pub(crate) fn search_nonterminal(&self, gs: &GameState, root_pidx: usize, safe_actions: &[Action]) -> usize {
+    /// Run grouped SO-ISMCTS over `safe_actions` (size >= 2) and return `(best_idx, root_visits)`.
+    pub(crate) fn search_nonterminal_visits(
+        &self,
+        gs: &GameState,
+        root_pidx: usize,
+        safe_actions: &[Action],
+    ) -> (usize, Vec<u32>) {
         if safe_actions.len() <= 1 {
-            return 0;
+            return (0, vec![1; safe_actions.len()]);
         }
 
         let mut probe_buf: Option<GameState> = None;
@@ -559,7 +572,13 @@ impl IsmctsPolicy {
                 best_i = i;
             }
         }
-        best_i
+        let visits: Vec<u32> = nodes[0].edges.iter().map(|e| e.visits).collect();
+        (best_i, visits)
+    }
+
+    /// Run grouped SO-ISMCTS over `safe_actions` (size >= 2) and return chosen index.
+    pub(crate) fn search_nonterminal(&self, gs: &GameState, root_pidx: usize, safe_actions: &[Action]) -> usize {
+        self.search_nonterminal_visits(gs, root_pidx, safe_actions).0
     }
 }
 

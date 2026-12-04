@@ -1,237 +1,275 @@
-"""Train an NNUE-style sparse+dense evaluator by distilling FastFlatMC-lin move rankings.
+"""AlphaZero-style iterative ISMCTS-NNUE self-play trainer.
 
-Collects pairwise within-state action comparisons from Rust `FastFlatMC-lin`,
-trains a compact `544×32 (sparse) + 21×32 (dense) -> ClippedReLU -> 16 -> 1`
-network in PyTorch via Bradley-Terry ranking loss (matching `nnue_agent.rs`),
-and writes static weights to `src/nnue_weights.rs`.
+Generates trajectories in pure Rust via `sim_core.collect_ismcts_selfplay`
+(with runtime NNUE weights — no recompile between iterations), trains the
+policy head against MCTS root visit distributions and the value head against
+actual root state outcomes, evaluates against Linear and FastFlatMC-lin, and
+writes the best weights to `src/nnue_weights.rs`.
 
 Usage:
-    python3 python/train_nnue.py --version edge -n 800 --epochs 25
+    python3 python/train_nnue.py --version edge --iters 8 --games 600
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import os
 import time
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 import sim_core
+from bootstrap_nnue import (
+    HERE,
+    N_DENSE,
+    NnueModel,
+    load_from_rust,
+    pack_nnue_f32,
+    slice_batch,
+    write_rust,
+)
 from sim_presets import CURRENT_VERSION, get_preset, overrides_for
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-N_CARDS = 68
-N_ZONES = 8
-N_SPARSE = N_ZONES * N_CARDS
-N_DENSE = 21
-H1 = 32
-H2 = 16
+
+def eval_vs(w_list: list[float], p_preset, ovr, agent_code: int, opp_code: int, n_per_pair: int = 20, seed_base: int = 70_000) -> float:
+    """Evaluate `agent_code` (with dynamic `w_list`) vs `opp_code` across all ordered deck pairs."""
+    names = p_preset.names
+    half = max(1, n_per_pair // 2)
+    s0 = list(range(seed_base, seed_base + half))
+    s1 = list(range(seed_base + half, seed_base + 2 * half))
+    wins = tot = 0
+    for nA in names:
+        for nB in names:
+            dA, dB = p_preset.decks[nA], p_preset.decks[nB]
+            r0 = sim_core.play_batch(dA["cards"], dA["color"], agent_code, dB["cards"], dB["color"], opp_code, s0, p_preset.rule_flags, ovr, None, None, w_list)
+            r1 = sim_core.play_batch(dB["cards"], dB["color"], opp_code, dA["cards"], dA["color"], agent_code, s1, p_preset.rule_flags, ovr, None, None, w_list)
+            wins += r0.count(0) + r1.count(1)
+            tot += len(r0) + len(r1)
+    return wins / max(1, tot)
 
 
-class NnueModel(nn.Module):
-    def __init__(self) -> None:
-        super().__init__()
-        self.emb = nn.EmbeddingBag(N_SPARSE, H1, mode="sum")
-        nn.init.normal_(self.emb.weight, std=0.05)
-        self.dense1 = nn.Linear(N_DENSE, H1, bias=True)
-        nn.init.normal_(self.dense1.weight, std=0.05)
-        nn.init.zeros_(self.dense1.bias)
-        self.fc2 = nn.Linear(H1, H2)
-        self.fc3 = nn.Linear(H2, 1)
-        self.fc_val = nn.Linear(H2, 1)
-
-    def forward(self, sp: torch.Tensor, off: torch.Tensor, den: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h1 = (self.emb(sp, off) + self.dense1(den)).clamp(0.0, 1.0)
-        h2 = self.fc2(h1).clamp(0.0, 1.0)
-        rank = self.fc3(h2).squeeze(-1)
-        # Detach trunk so outcome supervision never confounds move ranking.
-        val = self.fc_val(h2.detach()).squeeze(-1)
-        return rank, val
-
-
-def slice_batch(sp_arr, off_arr, den_arr, pr_arr, idx, dev):
-    # Extract ragged sparse slices cleanly for a mini-batch
-    sp_parts = []
-    offs = []
-    cur = 0
-    n_tot = len(off_arr)
-    for i in idx:
-        a = int(off_arr[i])
-        b = int(off_arr[i + 1]) if i + 1 < n_tot else len(sp_arr)
-        offs.append(cur)
-        if b > a:
-            sp_parts.append(sp_arr[a:b])
-            cur += b - a
-    sp_np = np.concatenate(sp_parts) if sp_parts else np.zeros(0, dtype=np.int64)
-    return (
-        torch.as_tensor(sp_np.astype(np.int64), device=dev),
-        torch.as_tensor(np.asarray(offs, dtype=np.int64), device=dev),
-        torch.as_tensor(den_arr[idx], device=dev),
-        torch.as_tensor(pr_arr[idx], device=dev),
-    )
+def unpack_selfplay(raw: dict) -> dict[str, np.ndarray]:
+    n_dec = int(raw["n_decisions"])
+    n_cands = int(raw["n_cands"])
+    cnt = np.frombuffer(raw["cand_counts"], dtype=np.uint32).astype(np.int64)
+    starts = np.zeros(n_dec, dtype=np.int64)
+    if n_dec > 1:
+        starts[1:] = np.cumsum(cnt[:-1])
+    return {
+        "n_dec": n_dec,
+        "n_cands": n_cands,
+        "root_sp": np.frombuffer(raw["root_sp"], dtype=np.uint16).copy(),
+        "root_off": np.frombuffer(raw["root_off"], dtype=np.uint32).copy(),
+        "root_den": np.frombuffer(raw["root_den"], dtype=np.float32).reshape(n_dec, N_DENSE).copy(),
+        "root_won": np.frombuffer(raw["root_won"], dtype=np.uint8).astype(np.float32),
+        "cand_counts": cnt,
+        "cand_starts": starts,
+        "cand_sp": np.frombuffer(raw["cand_sp"], dtype=np.uint16).copy(),
+        "cand_off": np.frombuffer(raw["cand_off"], dtype=np.uint32).copy(),
+        "cand_den": np.frombuffer(raw["cand_den"], dtype=np.float32).reshape(n_cands, N_DENSE).copy(),
+        "cand_prior": np.frombuffer(raw["cand_prior"], dtype=np.float32).copy(),
+        "cand_pi": np.frombuffer(raw["cand_pi"], dtype=np.float32).copy(),
+    }
 
 
-def format_f32_row(vals) -> str:
-    return "[" + ", ".join(f"{float(v):.6f}" for v in vals) + "]"
+def merge_replay(bufs: deque[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    if len(bufs) == 1:
+        return bufs[0]
+    root_sp, root_off, root_den, root_won = [], [], [], []
+    cand_sp, cand_off, cand_den, cand_prior, cand_pi = [], [], [], [], []
+    cand_counts = []
+    r_sp_base = c_sp_base = 0
+    for b in bufs:
+        root_sp.append(b["root_sp"])
+        root_off.append(b["root_off"] + r_sp_base)
+        r_sp_base += len(b["root_sp"])
+        root_den.append(b["root_den"])
+        root_won.append(b["root_won"])
+        cand_counts.append(b["cand_counts"])
+        cand_sp.append(b["cand_sp"])
+        cand_off.append(b["cand_off"] + c_sp_base)
+        c_sp_base += len(b["cand_sp"])
+        cand_den.append(b["cand_den"])
+        cand_prior.append(b["cand_prior"])
+        cand_pi.append(b["cand_pi"])
 
-
-def write_rust(path: str, model: NnueModel, version: str, n_games: int, val_acc: float) -> None:
-    sd = {k: v.detach().cpu().numpy() for k, v in model.state_dict().items()}
-    emb = sd["emb.weight"]            # [N_SPARSE, H1]
-    d1 = sd["dense1.weight"].T        # [N_DENSE, H1]
-    b1 = sd["dense1.bias"]            # [H1]
-    w2 = sd["fc2.weight"]             # [H2, H1]
-    b2 = sd["fc2.bias"]               # [H2]
-    w3 = sd["fc3.weight"][0]          # [H2]
-    b3 = float(sd["fc3.bias"][0])
-    w_val = sd["fc_val.weight"][0]    # [H2]
-    b_val = float(sd["fc_val.bias"][0])
-
-    with open(path, "w") as f:
-        f.write("//! NNUE evaluator weights. GENERATED by python/train_nnue.py from\n")
-        f.write(f"//! Rust {version} FastFlatMC-lin rankings ({n_games} games, val_acc={val_acc*100:.1f}%).\n\n")
-        f.write(f"pub const N_CARDS: usize = {N_CARDS};\n")
-        f.write(f"pub const N_ZONES: usize = {N_ZONES};\n")
-        f.write(f"pub const N_SPARSE: usize = {N_SPARSE};\n")
-        f.write(f"pub const N_DENSE: usize = {N_DENSE};\n")
-        f.write(f"pub const H1: usize = {H1};\n")
-        f.write(f"pub const H2: usize = {H2};\n\n")
-        f.write(
-            "pub struct NnueWeights {\n"
-            "    pub emb: [[f32; H1]; N_SPARSE],\n"
-            "    pub dense1: [[f32; H1]; N_DENSE],\n"
-            "    pub b1: [f32; H1],\n"
-            "    pub w2: [[f32; H1]; H2],\n"
-            "    pub b2: [f32; H2],\n"
-            "    pub w3: [f32; H2],\n"
-            "    pub b3: f32,\n"
-            "    pub w_val: [f32; H2],\n"
-            "    pub b_val: f32,\n"
-            "}\n\n"
-        )
-        f.write("pub static DEFAULT_NNUE: NnueWeights = NnueWeights {\n")
-        f.write("    emb: [\n")
-        for row in emb:
-            f.write(f"        {format_f32_row(row)},\n")
-        f.write("    ],\n    dense1: [\n")
-        for row in d1:
-            f.write(f"        {format_f32_row(row)},\n")
-        f.write("    ],\n")
-        f.write(f"    b1: {format_f32_row(b1)},\n")
-        f.write("    w2: [\n")
-        for row in w2:
-            f.write(f"        {format_f32_row(row)},\n")
-        f.write("    ],\n")
-        f.write(f"    b2: {format_f32_row(b2)},\n")
-        f.write(f"    w3: {format_f32_row(w3)},\n")
-        f.write(f"    b3: {b3:.6f},\n")
-        f.write(f"    w_val: {format_f32_row(w_val)},\n")
-        f.write(f"    b_val: {b_val:.6f},\n")
-        f.write("};\n")
+    cnt = np.concatenate(cand_counts)
+    n_dec = len(cnt)
+    starts = np.zeros(n_dec, dtype=np.int64)
+    if n_dec > 1:
+        starts[1:] = np.cumsum(cnt[:-1])
+    return {
+        "n_dec": n_dec,
+        "n_cands": int(cnt.sum()),
+        "root_sp": np.concatenate(root_sp),
+        "root_off": np.concatenate(root_off),
+        "root_den": np.concatenate(root_den),
+        "root_won": np.concatenate(root_won),
+        "cand_counts": cnt,
+        "cand_starts": starts,
+        "cand_sp": np.concatenate(cand_sp),
+        "cand_off": np.concatenate(cand_off),
+        "cand_den": np.concatenate(cand_den),
+        "cand_prior": np.concatenate(cand_prior),
+        "cand_pi": np.concatenate(cand_pi),
+    }
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=CURRENT_VERSION)
-    ap.add_argument("-n", "--games", type=int, default=2000)
-    ap.add_argument("--epochs", type=int, default=12)
-    ap.add_argument("--batch", type=int, default=2048)
-    ap.add_argument("--lr", type=float, default=4e-3)
+    ap.add_argument("--iters", type=int, default=10)
+    ap.add_argument("--games", type=int, default=800, help="self-play games per iteration")
+    ap.add_argument("--worlds", type=int, default=12)
+    ap.add_argument("--sims", type=int, default=12)
+    ap.add_argument("--temp-turns", type=int, default=6)
+    ap.add_argument("--replay-iters", type=int, default=4, help="sliding replay window (iterations)")
+    ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--batch", type=int, default=512, help="decisions per mini-batch")
+    ap.add_argument("--lr", type=float, default=8e-4)
     ap.add_argument("--wd", type=float, default=2e-2)
+    ap.add_argument("--val-weight", type=float, default=0.5)
+    ap.add_argument("--val-smooth", type=float, default=0.05, help="label smoothing for value BCE targets")
+    ap.add_argument("--eval-pair", type=int, default=50, help="games per deck pair for FastFlatMC-lin eval")
+    ap.add_argument("--init-ckpt", default=os.path.join(HERE, "..", "nnue_bootstrap.pt"))
     ap.add_argument("--out", default=os.path.join(HERE, "..", "src", "nnue_weights.rs"))
+    ap.add_argument("--ckpt", default=os.path.join(HERE, "..", "nnue_selfplay.pt"))
     args = ap.parse_args()
 
     p = get_preset(args.version)
     decks = [(p.decks[n]["cards"], p.decks[n]["color"]) for n in p.names]
-    t0 = time.time()
-    print(f"Collecting {args.games} FastFlatMC-lin ranking games ({args.version})...")
-    raw = sim_core.collect_nnue_rankings(decks, args.games, 1, p.rule_flags, overrides_for(p.version))
-    n = raw["n_pairs"]
-    print(f"  {n:,} pairs in {time.time() - t0:.1f}s")
-
-    sp_b = np.frombuffer(raw["sp_best"], dtype=np.uint16)
-    off_b = np.frombuffer(raw["off_best"], dtype=np.uint32)
-    den_b = np.frombuffer(raw["den_best"], dtype=np.float32).reshape(n, N_DENSE).copy()
-    pr_b = np.frombuffer(raw["prior_best"], dtype=np.float32).copy()
-
-    sp_o = np.frombuffer(raw["sp_other"], dtype=np.uint16)
-    off_o = np.frombuffer(raw["off_other"], dtype=np.uint32)
-    den_o = np.frombuffer(raw["den_other"], dtype=np.float32).reshape(n, N_DENSE).copy()
-    pr_o = np.frombuffer(raw["prior_other"], dtype=np.float32).copy()
-    won_arr = np.frombuffer(raw["won"], dtype=np.uint8).astype(np.float32)
-
-    rng = np.random.default_rng(0)
-    split = int(0.9 * n)
-    train_idx = np.arange(0, split)
-    val_idx = np.arange(split, n)
-
+    ovr = overrides_for(p.version)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     model = NnueModel().to(dev)
+    if args.init_ckpt and os.path.exists(args.init_ckpt):
+        ckpt = torch.load(args.init_ckpt, map_location=dev, weights_only=True)
+        model.load_state_dict(ckpt["state_dict"])
+        print(f"Loaded bootstrap weights from {args.init_ckpt}", flush=True)
+    else:
+        load_from_rust(args.out, model)
+        print(f"Loaded initial weights from {args.out}", flush=True)
+
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    w_init = pack_nnue_f32(model).tolist()
+    base_nnue_lin = eval_vs(w_init, p, ovr, 6, 1, n_per_pair=50, seed_base=50_000)
+    base_is_lin = eval_vs(w_init, p, ovr, 9, 1, n_per_pair=50, seed_base=51_000)
+    base_is_ff = eval_vs(w_init, p, ovr, 9, 4, n_per_pair=args.eval_pair, seed_base=60_000)
+    print(
+        f"Baseline | NNUE vs Lin={base_nnue_lin*100:.2f}% | "
+        f"ISMCTS vs Lin={base_is_lin*100:.2f}% | ISMCTS vs FFMC-lin={base_is_ff*100:.2f}%",
+        flush=True,
+    )
 
-    best_val_loss = float("inf")
-    best_val_acc = 0.0
-    best_sd = None
+    best_score = 0.7 * base_is_ff + 0.3 * base_is_lin
+    best_is_ff = base_is_ff
+    best_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    replay: deque[dict[str, np.ndarray]] = deque(maxlen=max(1, args.replay_iters))
+    rng = np.random.default_rng(42)
 
-    for ep in range(1, args.epochs + 1):
-        model.train()
-        rng.shuffle(train_idx)
-        tr_loss = tr_ok = 0
-        for s in range(0, len(train_idx), args.batch):
-            b_idx = train_idx[s:s + args.batch]
-            sb, ob, db, pb = slice_batch(sp_b, off_b, den_b, pr_b, b_idx, dev)
-            so, oo, do, po = slice_batch(sp_o, off_o, den_o, pr_o, b_idx, dev)
-            wt = torch.as_tensor(won_arr[b_idx], device=dev)
-            rb, vb = model(sb, ob, db)
-            ro, _ = model(so, oo, do)
-            logit = (rb + pb) - (ro + po)
-            rank_loss = F.softplus(-logit).mean()
-            val_loss = F.binary_cross_entropy_with_logits(vb, wt)
-            loss = rank_loss + 0.5 * val_loss
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            tr_loss += float(rank_loss.item()) * len(b_idx)
-            tr_ok += int((logit > 0).sum().item())
-
-        model.eval()
-        va_loss = va_ok = va_vloss = va_vok = 0
-        with torch.no_grad():
-            for s in range(0, len(val_idx), args.batch * 2):
-                b_idx = val_idx[s:s + args.batch * 2]
-                sb, ob, db, pb = slice_batch(sp_b, off_b, den_b, pr_b, b_idx, dev)
-                so, oo, do, po = slice_batch(sp_o, off_o, den_o, pr_o, b_idx, dev)
-                wt = torch.as_tensor(won_arr[b_idx], device=dev)
-                rb, vb = model(sb, ob, db)
-                ro, _ = model(so, oo, do)
-                logit = (rb + pb) - (ro + po)
-                va_loss += float(F.softplus(-logit).sum().item())
-                va_ok += int((logit > 0).sum().item())
-                va_vloss += float(F.binary_cross_entropy_with_logits(vb, wt, reduction="sum").item())
-                va_vok += int(((vb > 0) == (wt > 0.5)).sum().item())
-        va_loss /= len(val_idx)
-        va_acc = va_ok / len(val_idx)
-        va_vloss /= len(val_idx)
-        va_vacc = va_vok / len(val_idx)
-        if va_loss < best_val_loss:
-            best_val_loss = va_loss
-            best_val_acc = va_acc
-            best_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
-        if ep == 1 or ep % 3 == 0 or ep == args.epochs:
-            print(
-                f"  ep {ep:2d} | tr {tr_loss/len(train_idx):.4f} ({100*tr_ok/len(train_idx):.1f}%) "
-                f"| val rank {va_loss:.4f} ({100*va_acc:.1f}%) | val outcome {va_vloss:.4f} ({100*va_vacc:.1f}%)"
+    for it in range(1, args.iters + 1):
+        t0 = time.perf_counter()
+        cur_w = pack_nnue_f32(model).tolist()
+        # Mix 80% pure ISMCTS-NNUE self-play with 20% FastFlatMC-lin anchor games.
+        n_sp = int(round(args.games * 0.8))
+        n_anchor = max(0, args.games - n_sp)
+        raw_sp = sim_core.collect_ismcts_selfplay(
+            cur_w, decks, n_sp, 9, args.worlds, args.sims, args.temp_turns,
+            it * 100_000, p.rule_flags, ovr,
+        )
+        cur_parts = [unpack_selfplay(raw_sp)]
+        if n_anchor > 0:
+            raw_anc = sim_core.collect_ismcts_selfplay(
+                cur_w, decks, n_anchor, 4, args.worlds, args.sims, args.temp_turns,
+                it * 100_000 + 50_000, p.rule_flags, ovr,
             )
+            cur_parts.append(unpack_selfplay(raw_anc))
+        replay.append(merge_replay(cur_parts))
 
-    if best_sd is not None:
-        model.load_state_dict(best_sd)
+        data = merge_replay(list(replay))
+        n_dec = data["n_dec"]
+        t_col = time.perf_counter() - t0
+
+        r_sp, r_off, r_den, r_won = data["root_sp"], data["root_off"], data["root_den"], data["root_won"]
+        c_cnt, c_starts = data["cand_counts"], data["cand_starts"]
+        c_sp, c_off, c_den, c_pr, c_pi = (
+            data["cand_sp"], data["cand_off"], data["cand_den"], data["cand_prior"], data["cand_pi"]
+        )
+
+        order = np.arange(n_dec)
+        t1 = time.perf_counter()
+        for ep in range(args.epochs):
+            model.train()
+            rng.shuffle(order)
+            tot_p = tot_v = 0.0
+            for s in range(0, n_dec, args.batch):
+                b_idx = order[s:s + args.batch]
+                bs = len(b_idx)
+                cnt_mb = c_cnt[b_idx]
+                max_m = int(cnt_mb.max())
+                tot_mb_c = int(cnt_mb.sum())
+                mb_starts = np.zeros(bs, dtype=np.int64)
+                if bs > 1:
+                    mb_starts[1:] = np.cumsum(cnt_mb[:-1])
+                col_np = np.arange(tot_mb_c, dtype=np.int64) - np.repeat(mb_starts, cnt_mb)
+                c_gather = np.repeat(c_starts[b_idx], cnt_mb) + col_np
+                flat_pos = np.repeat(np.arange(bs, dtype=np.int64), cnt_mb) * max_m + col_np
+
+                rsp, roff, rden, rwon = slice_batch(r_sp, r_off, r_den, r_won, b_idx, dev)
+                csp, coff, cden, cpr = slice_batch(c_sp, c_off, c_den, c_pr, c_gather, dev)
+                cpi = torch.as_tensor(c_pi[c_gather], device=dev)
+                pos_t = torch.as_tensor(flat_pos, device=dev)
+
+                v_logit = model.forward_val(rsp, roff, rden)
+                c_logits = model.forward_rank(csp, coff, cden) + cpr
+
+                logits_pad = torch.full((bs * max_m,), -1e9, device=dev, dtype=torch.float32)
+                logits_pad = logits_pad.scatter(0, pos_t, c_logits).view(bs, max_m)
+                pi_pad = torch.zeros((bs * max_m,), device=dev, dtype=torch.float32).scatter(0, pos_t, cpi).view(bs, max_m)
+
+                log_p = F.log_softmax(logits_pad, dim=-1)
+                p_loss = -(pi_pad * log_p.clamp(min=-30.0)).sum(dim=-1).mean()
+                rwon_smooth = rwon * (1.0 - 2.0 * args.val_smooth) + args.val_smooth
+                v_loss = F.binary_cross_entropy_with_logits(v_logit, rwon_smooth)
+                loss = p_loss + args.val_weight * v_loss
+
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                tot_p += float(p_loss.item()) * bs
+                tot_v += float(v_loss.item()) * bs
+
+        t_tr = time.perf_counter() - t1
+        new_w = pack_nnue_f32(model).tolist()
+        wr_nnue_lin = eval_vs(new_w, p, ovr, 6, 1, n_per_pair=50, seed_base=50_000)
+        wr_is_lin = eval_vs(new_w, p, ovr, 9, 1, n_per_pair=50, seed_base=51_000)
+        wr_is_ff = eval_vs(new_w, p, ovr, 9, 4, n_per_pair=args.eval_pair, seed_base=60_000)
+        combo = 0.7 * wr_is_ff + 0.3 * wr_is_lin
+        tag = ""
+        if combo >= best_score:
+            best_score = combo
+            best_is_ff = wr_is_ff
+            best_sd = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            tag = " *"
+        print(
+            f"it {it:2d}/{args.iters} | {n_dec:,} dec ({t_col:.1f}s col, {t_tr:.1f}s tr) "
+            f"| p {tot_p/n_dec:.4f} v {tot_v/n_dec:.4f} "
+            f"| NNUE/Lin {wr_nnue_lin*100:.2f}% | IS/Lin {wr_is_lin*100:.2f}% | IS/FF {wr_is_ff*100:.2f}%{tag}",
+            flush=True,
+        )
+
+    model.load_state_dict(best_sd)
+    torch.save({"state_dict": model.state_dict()}, args.ckpt)
     out = os.path.abspath(args.out)
-    write_rust(out, model, args.version, args.games, best_val_acc)
-    print(f"\nWrote {out} (best val acc {100*best_val_acc:.1f}%)")
+    write_rust(
+        out,
+        model,
+        f"GENERATED by python/train_nnue.py ({args.version}, {args.iters} iters ISMCTS self-play, IS/FF={best_is_ff*100:.1f}%).",
+    )
+    print(f"\nWrote best NNUE weights to {out} (best ISMCTS vs FastFlatMC-lin={best_is_ff*100:.2f}%)")
 
 
 if __name__ == "__main__":
