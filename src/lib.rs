@@ -182,9 +182,9 @@ fn kw_bit(name: &str) -> u16 {
 /// attack, vitality, durability, kw_add, kw_remove, speed}}.
 fn overrides_from_dict(
     d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
-) -> PyResult<std::collections::HashMap<CardId, crate::state::CardOverride>> {
+) -> PyResult<crate::state::OverrideMap> {
     use pyo3::types::{PyDictMethods, PyAnyMethods};
-    let mut out = std::collections::HashMap::new();
+    let mut out = crate::state::OverrideMap::default();
     let d = match d { Some(d) => d, None => return Ok(out) };
     for (k, v) in d.iter() {
         let name: String = k.extract()?;
@@ -280,7 +280,7 @@ fn run_one(
     color1: Faction,
     agent1: u8,
     flags: Flags,
-    overrides: &std::collections::HashMap<CardId, crate::state::CardOverride>,
+    overrides: &crate::state::OverrideMap,
     lin_w: Option<[f32; 21]>,
     nn_w: Option<&std::sync::Arc<crate::neural_agent::NeuralWeights>>,
     nnue_w: Option<&std::sync::Arc<crate::nnue_weights::NnueWeights>>,

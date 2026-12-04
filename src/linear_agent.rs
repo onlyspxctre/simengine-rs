@@ -104,6 +104,30 @@ pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
     false
 }
 
+/// True when `b` plays an identical copy (same card, owner and wither) of the
+/// card `a` plays, with the same targets, modes and extra cost. The resulting
+/// states differ only in hand order (which copy's UID remains where), so a
+/// scorer that ignores hand order gives both bit-identical scores and the
+/// caller can keep the earlier index and skip the copy.
+#[inline]
+pub(crate) fn is_duplicate_play(gs: &GameState, pidx: usize, a: Action, b: Action) -> bool {
+    match (a, b) {
+        (
+            Action::PlayCard { hand_idx: ia, target_uid: ta, target_pidx: pa, target_kind: ka, mode: ma, alt_mode: aa, exile: ea },
+            Action::PlayCard { hand_idx: ib, target_uid: tb, target_pidx: pb, target_kind: kb, mode: mb, alt_mode: ab, exile: eb },
+        ) => {
+            let hand = &gs.players[pidx].hand;
+            let (ca, cb) = (&hand[ia], &hand[ib]);
+            ia != ib
+                && ca.id == cb.id
+                && ca.owner == cb.owner
+                && ca.wither_penalty == cb.wither_penalty
+                && (ta, pa, ka, ma, aa, ea) == (tb, pb, kb, mb, ab, eb)
+        }
+        _ => false,
+    }
+}
+
 /// Translate hand-tuned priorities to the learned score's scale. The bound
 /// prevents even a huge heuristic score (e.g. apparent lethal) from acting as
 /// a veto or overwhelming a materially better simulated outcome.
@@ -225,6 +249,7 @@ pub(crate) fn choose_scored_action<F: Fn(&GameState, usize) -> f32>(
     gs: &GameState,
     pidx: usize,
     actions: &[Action],
+    skip_duplicates: bool,
 ) -> usize {
     std::thread_local! {
         static LIN_SIM: std::cell::RefCell<Option<GameState>> = std::cell::RefCell::new(None);
@@ -236,6 +261,12 @@ pub(crate) fn choose_scored_action<F: Fn(&GameState, usize) -> f32>(
         let mut best_v = base;
         for (i, act) in actions.iter().enumerate() {
             if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
+                continue;
+            }
+            // An identical copy scores exactly like the earlier one, and only a
+            // strictly better score replaces `best_i`. Only valid for scorers
+            // that ignore hand order: the remaining hand is permuted.
+            if skip_duplicates && actions[..i].iter().any(|&prev| is_duplicate_play(gs, pidx, prev, *act)) {
                 continue;
             }
             let sim = match sim_opt.as_mut() {
@@ -277,7 +308,9 @@ impl Policy for LinearPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        choose_scored_action(&|s, p| score_with(&self.weights, s, p), gs, pidx, actions)
+        // Linear features count the hand but never read its order, so playing
+        // either identical copy yields bit-identical scores.
+        choose_scored_action(&|s, p| score_with(&self.weights, s, p), gs, pidx, actions, true)
     }
 
     // Reuse the heuristic's competent blocking + interrupt behavior as the

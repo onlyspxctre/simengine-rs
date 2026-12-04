@@ -41,6 +41,36 @@ impl<T> CowVec<T> {
     }
 }
 
+impl<T: Clone> CowVec<T> {
+    // Shadow `Vec::push`/`Vec::remove` (inherent methods win over Deref). When
+    // the buffer is shared, `Arc::make_mut` would clone at exact capacity and
+    // then the mutation would realloc or shift; build the unshared copy once.
+    #[inline]
+    pub fn push(&mut self, value: T) {
+        if let Some(v) = Arc::get_mut(&mut self.0) {
+            v.push(value);
+            return;
+        }
+        let mut v = Vec::with_capacity(self.0.len() + 4);
+        v.extend_from_slice(&self.0);
+        v.push(value);
+        self.0 = Arc::new(v);
+    }
+    #[inline]
+    pub fn remove(&mut self, index: usize) -> T {
+        if let Some(v) = Arc::get_mut(&mut self.0) {
+            return v.remove(index);
+        }
+        let src = &self.0;
+        let item = src[index].clone();
+        let mut v = Vec::with_capacity(src.len());
+        v.extend_from_slice(&src[..index]);
+        v.extend_from_slice(&src[index + 1..]);
+        self.0 = Arc::new(v);
+        item
+    }
+}
+
 impl<T> From<Vec<T>> for CowVec<T> {
     fn from(v: Vec<T>) -> Self {
         Self(Arc::new(v))
@@ -426,8 +456,36 @@ pub struct GameState {
     pub resolving_cast_speed: u8,
     /// Per-game card stat/keyword/speed overrides (for historical presets like
     /// v1 that change card power). Keyed by CardId. Empty = use registry defaults.
-    pub overrides: Arc<std::collections::HashMap<CardId, CardOverride>>,
+    pub overrides: Arc<OverrideMap>,
 }
+
+/// Override lookups sit on the legal-move and cost paths, so the default
+/// SipHash showed up at ~12% of FastFlatMC-lin time for archived presets.
+/// Keys are trusted `Card` discriminants; a multiplicative hash is enough.
+#[derive(Default, Clone, Copy)]
+pub struct CardIdHasher(u64);
+impl std::hash::Hasher for CardIdHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    #[inline]
+    fn write_u16(&mut self, n: u16) {
+        self.0 = (self.0 ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    #[inline]
+    fn write_isize(&mut self, n: isize) {
+        self.0 = (self.0 ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+pub type OverrideMap =
+    std::collections::HashMap<CardId, CardOverride, std::hash::BuildHasherDefault<CardIdHasher>>;
 
 /// Per-game printed card overrides. None fields keep the registry default.
 #[derive(Clone, Copy, Default)]

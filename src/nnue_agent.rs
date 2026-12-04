@@ -247,7 +247,9 @@ impl Policy for NnuePolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        choose_scored_action(&|s, p| nnue_eval(&self.weights, s, p), gs, pidx, actions)
+        // The sparse hand embedding is summed in hand order, so copies can differ
+        // by float rounding; keep evaluating every candidate.
+        choose_scored_action(&|s, p| nnue_eval(&self.weights, s, p), gs, pidx, actions, false)
     }
 
     fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {

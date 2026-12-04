@@ -17,7 +17,7 @@ use crate::nn_obs::{
     encode_actions, encode_state, ActionObs, StateObs, MAX_BOARD, MAX_HAND, N_ACTION_FEATS,
     N_BOARD_FEATS, N_HAND_FEATS, N_SCALARS, STATE_TOKS_LEN,
 };
-use crate::state::{CardOverride, Flags, GameState, Rng};
+use crate::state::{Flags, GameState, Rng};
 use crate::types::{CardId, Faction};
 
 pub struct DeckSpec {
@@ -501,7 +501,7 @@ pub fn collect_ppo_rollout(
     weights: Arc<NeuralWeights>,
     decks: &[DeckSpec],
     flags: Flags,
-    overrides: &std::collections::HashMap<CardId, CardOverride>,
+    overrides: &crate::state::OverrideMap,
     n_games: usize,
     opp_mode: u8,
     base_seed: u64,

@@ -66,7 +66,7 @@ pub fn new_game(
         skip_opponent_turn_owner: None,
         stack: Vec::new(),
         resolving_cast_speed: 0,
-        overrides: std::sync::Arc::new(std::collections::HashMap::new()),
+        overrides: std::sync::Arc::new(crate::state::OverrideMap::default()),
     }
 }
 
