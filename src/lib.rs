@@ -16,6 +16,8 @@ pub mod fastflatmc_agent;
 pub mod wideflatmc_agent;
 pub mod nn_obs;
 pub mod neural_agent;
+pub mod nnue_weights;
+pub mod nnue_agent;
 #[cfg(test)]
 mod tests;
 
@@ -237,6 +239,7 @@ pub(crate) enum AgentPolicy {
     FastFlatMc(FastFlatMcPolicy),
     WideFlatMc(WideFlatMcPolicy),
     Neural(crate::neural_agent::NeuralPolicy),
+    Nnue(crate::nnue_agent::NnuePolicy),
 }
 
 macro_rules! delegate_policy {
@@ -249,6 +252,7 @@ macro_rules! delegate_policy {
             AgentPolicy::FastFlatMc(p) => p.$method($($arg),*),
             AgentPolicy::WideFlatMc(p) => p.$method($($arg),*),
             AgentPolicy::Neural(p) => p.$method($($arg),*),
+            AgentPolicy::Nnue(p) => p.$method($($arg),*),
         }
     };
 }
@@ -307,6 +311,9 @@ fn run_one(
                     AgentPolicy::Heuristic(HeuristicPolicy)
                 }
             }
+            8 => AgentPolicy::Nnue(crate::nnue_agent::NnuePolicy::default()),
+            9 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { nnue_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            10 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, nnue_shortlist: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
             _ => AgentPolicy::Heuristic(HeuristicPolicy),
         }
     };
@@ -537,12 +544,204 @@ fn collect_ppo_rollout<'py>(
     Ok(d.unbind())
 }
 
+struct NnuePair {
+    pidx: u8,
+    won: u8,
+    sp_best: Vec<u16>,
+    den_best: [f32; 21],
+    prior_best: f32,
+    sp_other: Vec<u16>,
+    den_other: [f32; 21],
+    prior_other: f32,
+}
+
+struct NnueRankCollector {
+    inner: FastFlatMcPolicy,
+    pairs: std::cell::RefCell<Vec<NnuePair>>,
+}
+
+impl crate::action::Policy for NnueRankCollector {
+    fn allows_interrupts(&self) -> bool { self.inner.allows_interrupts() }
+    fn reveal_death_ward(&self, gs: &crate::state::GameState, pidx: usize, incoming: i32) -> bool { self.inner.reveal_death_ward(gs, pidx, incoming) }
+    fn outrider_pay(&self, gs: &crate::state::GameState, pidx: usize, cost: i32) -> bool { self.inner.outrider_pay(gs, pidx, cost) }
+    fn mulligan(&self, gs: &crate::state::GameState, pidx: usize) -> Vec<usize> { self.inner.mulligan(gs, pidx) }
+    fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { self.inner.discards(gs, pidx, n) }
+    fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> { self.inner.choose_blocks(gs, pidx, attackers) }
+    fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { self.inner.sand_monster(gs, pidx, spell_id) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { self.inner.cast_dispell(gs, pidx, name) }
+    fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo], before_blockers: bool, actions: &[crate::action::Action]) -> usize { self.inner.choose_combat_play(gs, pidx, attackers, before_blockers, actions) }
+    fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<crate::action::Action> { self.inner.respond_to_stack(gs, pidx) }
+    fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { self.inner.predict(gs, pidx, top, is_prophecy) }
+    fn predict_opponent(&self, gs: &crate::state::GameState, pidx: usize, opp_idx: usize, top: &[crate::state::CardInst]) -> (Vec<usize>, Vec<usize>) { self.inner.predict_opponent(gs, pidx, opp_idx, top) }
+    fn scavenger_mode(&self, gs: &crate::state::GameState, pidx: usize) -> bool { self.inner.scavenger_mode(gs, pidx) }
+    fn sentinel_target(&self, gs: &crate::state::GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> { self.inner.sentinel_target(gs, pidx, allow_sleeping) }
+    fn chained_dragon_target(&self, gs: &crate::state::GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) { self.inner.chained_dragon_target(gs, pidx, dmg) }
+    fn lightning_option(&self, gs: &crate::state::GameState, pidx: usize) -> u8 { self.inner.lightning_option(gs, pidx) }
+
+    fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[crate::action::Action]) -> usize {
+        let chosen = self.inner.choose_action(gs, pidx, actions);
+        if actions.len() < 2 {
+            return chosen;
+        }
+        let mut sim = gs.clone();
+        crate::engine::apply_action_eval(&mut sim, pidx, actions[chosen]);
+        if sim.winner.is_some() {
+            return chosen;
+        }
+        let mut sp_best = Vec::with_capacity(32);
+        crate::nnue_agent::extract_sparse_into(&sim, pidx, &mut sp_best);
+        let den_best = crate::linear_agent::extract_features(&sim, pidx);
+        let prior_best = crate::linear_agent::heuristic_prior(gs, pidx, actions[chosen]);
+
+        let mut recorded = 0usize;
+        let mut pairs = self.pairs.borrow_mut();
+        for (j, &act) in actions.iter().enumerate() {
+            if j == chosen || crate::linear_agent::is_dominated_play(gs, pidx, act) {
+                continue;
+            }
+            sim.copy_from(gs);
+            crate::engine::apply_action_eval(&mut sim, pidx, act);
+            if sim.winner.is_some() {
+                continue;
+            }
+            let mut sp_other = Vec::with_capacity(32);
+            crate::nnue_agent::extract_sparse_into(&sim, pidx, &mut sp_other);
+            let den_other = crate::linear_agent::extract_features(&sim, pidx);
+            let prior_other = crate::linear_agent::heuristic_prior(gs, pidx, act);
+            pairs.push(NnuePair {
+                pidx: pidx as u8,
+                won: 0,
+                sp_best: sp_best.clone(),
+                den_best,
+                prior_best,
+                sp_other,
+                den_other,
+                prior_other,
+            });
+            recorded += 1;
+            if recorded >= 6 {
+                break;
+            }
+        }
+        chosen
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (decks, n_games, base_seed=1, flags=None, overrides=None))]
+fn collect_nnue_rankings<'py>(
+    py: Python<'py>,
+    decks: &pyo3::Bound<'_, pyo3::types::PyList>,
+    n_games: usize,
+    base_seed: u64,
+    flags: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+    overrides: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    use pyo3::types::{PyAnyMethods, PyBytes, PyDict, PyListMethods};
+    let mut specs: Vec<(Vec<(CardId, i32)>, Faction)> = Vec::new();
+    for item in decks.iter() {
+        let tup: (pyo3::Bound<'_, pyo3::types::PyDict>, String) = item.extract()?;
+        specs.push((parse_deck(&tup.0)?, parse_color(&tup.1)));
+    }
+    let fl = flags_from_dict(flags);
+    let ovr = overrides_from_dict(overrides)?;
+    let nd = specs.len();
+    let tasks: Vec<(usize, usize, u64)> = (0..n_games)
+        .map(|g| {
+            let i = (g / nd) % nd;
+            let mut j = g % nd;
+            if i == j { j = (j + 1) % nd; }
+            (i, j, base_seed + g as u64)
+        })
+        .collect();
+
+    let chunks: Vec<Vec<NnuePair>> = py.detach(|| {
+        tasks
+            .par_iter()
+            .map(|&(i, j, seed)| {
+                let (d0, c0) = &specs[i];
+                let (d1, c1) = &specs[j];
+                let mut gs = new_game(d0, *c0, d1, *c1, fl, seed);
+                gs.overrides = ovr.clone().into();
+                let p0 = NnueRankCollector {
+                    inner: FastFlatMcPolicy { linear_rollout: true, top_k: 6, margin: 0.02, seed: seed.wrapping_mul(7), ..Default::default() },
+                    pairs: std::cell::RefCell::new(Vec::new()),
+                };
+                let p1 = NnueRankCollector {
+                    inner: FastFlatMcPolicy { linear_rollout: true, top_k: 6, margin: 0.02, seed: seed.wrapping_mul(7).wrapping_add(1), ..Default::default() },
+                    pairs: std::cell::RefCell::new(Vec::new()),
+                };
+                let winner = play_game(&mut gs, &p0, &p1);
+                let mut v = p0.pairs.into_inner();
+                v.extend(p1.pairs.into_inner());
+                for p in &mut v {
+                    p.won = u8::from(p.pidx as usize == winner);
+                }
+                v
+            })
+            .collect()
+    });
+
+    let mut sp_best: Vec<u16> = Vec::new();
+    let mut off_best: Vec<u32> = Vec::with_capacity(n_games * 32);
+    let mut den_best: Vec<f32> = Vec::new();
+    let mut prior_best: Vec<f32> = Vec::new();
+    let mut sp_other: Vec<u16> = Vec::new();
+    let mut off_other: Vec<u32> = Vec::with_capacity(n_games * 32);
+    let mut den_other: Vec<f32> = Vec::new();
+    let mut prior_other: Vec<f32> = Vec::new();
+    let mut won: Vec<u8> = Vec::with_capacity(n_games * 32);
+    let mut n_pairs = 0usize;
+
+    for ch in chunks {
+        for p in ch {
+            off_best.push(sp_best.len() as u32);
+            sp_best.extend_from_slice(&p.sp_best);
+            den_best.extend_from_slice(&p.den_best);
+            prior_best.push(p.prior_best);
+
+            off_other.push(sp_other.len() as u32);
+            sp_other.extend_from_slice(&p.sp_other);
+            den_other.extend_from_slice(&p.den_other);
+            prior_other.push(p.prior_other);
+            won.push(p.won);
+            n_pairs += 1;
+        }
+    }
+
+    let d = PyDict::new(py);
+    let f32_bytes = |v: &[f32]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) };
+        PyBytes::new(py, slice).unbind()
+    };
+    let u16_bytes = |v: &[u16]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2) };
+        PyBytes::new(py, slice).unbind()
+    };
+    let u32_bytes = |v: &[u32]| -> Py<PyBytes> {
+        let slice = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) };
+        PyBytes::new(py, slice).unbind()
+    };
+    d.set_item("sp_best", u16_bytes(&sp_best))?;
+    d.set_item("off_best", u32_bytes(&off_best))?;
+    d.set_item("den_best", f32_bytes(&den_best))?;
+    d.set_item("prior_best", f32_bytes(&prior_best))?;
+    d.set_item("sp_other", u16_bytes(&sp_other))?;
+    d.set_item("off_other", u32_bytes(&off_other))?;
+    d.set_item("den_other", f32_bytes(&den_other))?;
+    d.set_item("prior_other", f32_bytes(&prior_other))?;
+    d.set_item("won", PyBytes::new(py, &won).unbind())?;
+    d.set_item("n_pairs", n_pairs)?;
+    Ok(d.unbind())
+}
+
 #[pymodule]
 fn sim_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_function(wrap_pyfunction!(dump_cards, m)?)?;
     m.add_function(wrap_pyfunction!(play_batch, m)?)?;
     m.add_function(wrap_pyfunction!(collect_features, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_nnue_rankings, m)?)?;
     m.add_function(wrap_pyfunction!(nn_vocab_size, m)?)?;
     m.add_function(wrap_pyfunction!(collect_ppo_rollout, m)?)?;
     Ok(())

@@ -107,17 +107,20 @@ pub fn is_dominated_play(gs: &GameState, pidx: usize, act: Action) -> bool {
 /// Translate hand-tuned priorities to the learned score's scale. The bound
 /// prevents even a huge heuristic score (e.g. apparent lethal) from acting as
 /// a veto or overwhelming a materially better simulated outcome.
-fn heuristic_prior(gs: &GameState, pidx: usize, action: Action) -> f32 {
+pub(crate) fn heuristic_prior(gs: &GameState, pidx: usize, action: Action) -> f32 {
+    if matches!(action, Action::Pass) {
+        return 0.0;
+    }
     const MAX_PRIOR: f32 = 0.12;
     const HALF_SATURATION: f32 = 8.0;
     let value = action_value(gs, pidx, &action);
     MAX_PRIOR * value / (HALF_SATURATION + value.abs())
 }
 
-/// Shared by Linear and the FastFlatMC-lin shortlist. The caller has already
-/// applied `act` with the one-step evaluator; only mana setup gets a second ply.
-pub(crate) fn tactical_score(
-    w: &[f32; 21],
+/// Shared tactical scorer: evaluates `after` with `score_fn`, adds the bounded
+/// heuristic prior, and runs a 2-ply follow-up check for mana-setup plays.
+pub(crate) fn tactical_score_with<F: Fn(&GameState, usize) -> f32>(
+    score_fn: &F,
     gs: &GameState,
     pidx: usize,
     act: Action,
@@ -126,7 +129,7 @@ pub(crate) fn tactical_score(
     if let Some(winner) = after.winner {
         return if winner == pidx { f32::INFINITY } else { f32::NEG_INFINITY };
     }
-    let position = score_with(w, after, pidx);
+    let position = score_fn(after, pidx);
     let prior = heuristic_prior(gs, pidx, act);
     let is_setup = match act {
         Action::PlayCard { hand_idx, .. } => {
@@ -196,11 +199,65 @@ pub(crate) fn tactical_score(
                     // Keep the entire line's heuristic adjustment within the same
                     // bound as a single move, rather than rewarding extra actions.
                     let line_prior = (prior + heuristic_prior(after, pidx, cast)) * 0.5;
-                    best = best.max(score_with(w, next, pidx) + line_prior);
+                    best = best.max(score_fn(next, pidx) + line_prior);
                 }
             }
         }
         best
+    })
+}
+
+/// Shared by Linear and the FastFlatMC-lin shortlist. The caller has already
+/// applied `act` with the one-step evaluator; only mana setup gets a second ply.
+pub(crate) fn tactical_score(
+    w: &[f32; 21],
+    gs: &GameState,
+    pidx: usize,
+    act: Action,
+    after: &mut GameState,
+) -> f32 {
+    tactical_score_with(&|s, p| score_with(w, s, p), gs, pidx, act, after)
+}
+
+/// Choose the highest-scoring legal action using a position evaluator `score_fn`.
+pub(crate) fn choose_scored_action<F: Fn(&GameState, usize) -> f32>(
+    score_fn: &F,
+    gs: &GameState,
+    pidx: usize,
+    actions: &[Action],
+) -> usize {
+    std::thread_local! {
+        static LIN_SIM: std::cell::RefCell<Option<GameState>> = std::cell::RefCell::new(None);
+    }
+    let base = score_fn(gs, pidx);
+    LIN_SIM.with(|cell| {
+        let mut sim_opt = cell.borrow_mut();
+        let mut best_i = 0usize;
+        let mut best_v = base;
+        for (i, act) in actions.iter().enumerate() {
+            if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
+                continue;
+            }
+            let sim = match sim_opt.as_mut() {
+                Some(s) => {
+                    s.copy_from(gs);
+                    s
+                }
+                None => sim_opt.insert(gs.clone()),
+            };
+            apply_action_eval(sim, pidx, *act);
+            match sim.winner {
+                Some(winner) if winner == pidx => return i,
+                Some(_) => continue,
+                None => {}
+            }
+            let v = tactical_score_with(score_fn, gs, pidx, *act, sim);
+            if v > best_v {
+                best_v = v;
+                best_i = i;
+            }
+        }
+        best_i
     })
 }
 
@@ -220,43 +277,7 @@ impl Policy for LinearPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        std::thread_local! {
-            static LIN_SIM: std::cell::RefCell<Option<GameState>> = std::cell::RefCell::new(None);
-        }
-        // Value of passing (the current state) as the baseline.
-        let base = score_with(&self.weights, gs, pidx);
-        LIN_SIM.with(|cell| {
-            let mut sim_opt = cell.borrow_mut();
-            let mut best_i = 0usize;
-            let mut best_v = base;
-            for (i, act) in actions.iter().enumerate() {
-                if matches!(act, Action::Pass) || is_dominated_play(gs, pidx, *act) {
-                    continue;
-                }
-                // Apply the root action before scoring the position or setup line.
-                let sim = match sim_opt.as_mut() {
-                    Some(s) => {
-                        s.copy_from(gs);
-                        s
-                    }
-                    None => sim_opt.insert(gs.clone()),
-                };
-                apply_action_eval(sim, pidx, *act);
-                // The feature model compares positions, not finished games. In
-                // particular, slumbering a threat cannot outweigh losing our hero.
-                match sim.winner {
-                    Some(winner) if winner == pidx => return i,
-                    Some(_) => continue,
-                    None => {}
-                }
-                let v = tactical_score(&self.weights, gs, pidx, *act, sim);
-                if v > best_v {
-                    best_v = v;
-                    best_i = i;
-                }
-            }
-            best_i
-        })
+        choose_scored_action(&|s, p| score_with(&self.weights, s, p), gs, pidx, actions)
     }
 
     // Reuse the heuristic's competent blocking + interrupt behavior as the

@@ -16,7 +16,8 @@
 use crate::action::{Action, AttackerInfo, Policy};
 use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
 use crate::engine::{apply_action_eval, play_out, play_out_after_pass, play_out_after_pass_until, play_out_until, MAX_TURNS};
-use crate::linear_agent::{is_dominated_play, score_with, tactical_score, LinearPolicy};
+use crate::linear_agent::{is_dominated_play, score_with, tactical_score_with, LinearPolicy};
+use crate::nnue_agent::{nnue_eval, nnue_value, NnuePolicy};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
 use crate::types::*;
@@ -39,13 +40,23 @@ pub struct FastFlatMcPolicy {
     pub top_k: usize,
     pub margin: f32,
     pub linear_rollout: bool, // use LinearPolicy (vs HeuristicPolicy) for playouts
+    pub nnue_rollout: bool,   // use NnuePolicy for shortlist, playouts, and val_head leaf eval
+    pub nnue_shortlist: bool, // use NnuePolicy for root shortlist (paired with linear_rollout)
     pub seed: u64,
 }
 
 impl Default for FastFlatMcPolicy {
     fn default() -> Self {
         // Python FlatMCAgent defaults.
-        FastFlatMcPolicy { rollouts: 12, top_k: 3, margin: 0.08, linear_rollout: false, seed: 0xFA57_11C0 }
+        FastFlatMcPolicy {
+            rollouts: 12,
+            top_k: 3,
+            margin: 0.08,
+            linear_rollout: false,
+            nnue_rollout: false,
+            nnue_shortlist: false,
+            seed: 0xFA57_11C0,
+        }
     }
 }
 
@@ -83,6 +94,53 @@ impl FastFlatMcPolicy {
     }
 
     #[inline]
+    fn use_eval_rollout(&self) -> bool {
+        self.linear_rollout || self.nnue_rollout
+    }
+
+    #[inline]
+    fn rollout_value_with<P: Policy, F: Fn(&GameState, usize) -> f32>(
+        &self,
+        sim: &mut GameState,
+        pidx: usize,
+        action: Option<Action>,
+        rollout_policy: &P,
+        leaf_fn: &F,
+    ) -> f32 {
+        if self.use_eval_rollout() {
+            let limit = (sim.turn_number + LINEAR_ROLLOUT_HORIZON).min(MAX_TURNS);
+            let winner = if let Some(act) = action {
+                apply_action_eval(sim, pidx, act);
+                if let Some(w) = sim.winner {
+                    Some(w)
+                } else {
+                    play_out_until(sim, rollout_policy, rollout_policy, limit)
+                }
+            } else {
+                play_out_after_pass_until(sim, pidx, rollout_policy, rollout_policy, limit)
+            };
+            match winner {
+                Some(w) => if w == pidx { 1.0 } else { 0.0 },
+                // Squash the position score onto the same scale as a win/loss;
+                // this is a leaf value, not a calibrated win probability.
+                None => sigmoid(leaf_fn(sim, pidx)),
+            }
+        } else {
+            let winner = if let Some(act) = action {
+                apply_action_eval(sim, pidx, act);
+                if let Some(w) = sim.winner {
+                    w
+                } else {
+                    play_out(sim, rollout_policy, rollout_policy)
+                }
+            } else {
+                play_out_after_pass(sim, pidx, rollout_policy, rollout_policy)
+            };
+            if winner == pidx { 1.0 } else { 0.0 }
+        }
+    }
+
+    #[cfg(test)]
     fn rollout_value(
         &self,
         sim: &mut GameState,
@@ -92,55 +150,30 @@ impl FastFlatMcPolicy {
         lin: &LinearPolicy,
     ) -> f32 {
         if self.linear_rollout {
-            let limit = (sim.turn_number + LINEAR_ROLLOUT_HORIZON).min(MAX_TURNS);
-            let winner = if let Some(act) = action {
-                apply_action_eval(sim, pidx, act);
-                if let Some(w) = sim.winner {
-                    Some(w)
-                } else {
-                    play_out_until(sim, lin, lin, limit)
-                }
-            } else {
-                play_out_after_pass_until(sim, pidx, lin, lin, limit)
-            };
-            match winner {
-                Some(w) => if w == pidx { 1.0 } else { 0.0 },
-                // Squash the position score onto the same scale as a win/loss;
-                // this is a leaf value, not a calibrated win probability.
-                None => sigmoid(score_with(&lin.weights, sim, pidx)),
-            }
+            self.rollout_value_with(sim, pidx, action, lin, &|s, p| score_with(&lin.weights, s, p))
         } else {
-            let winner = if let Some(act) = action {
-                apply_action_eval(sim, pidx, act);
-                if let Some(w) = sim.winner {
-                    w
-                } else {
-                    play_out(sim, h, h)
-                }
-            } else {
-                play_out_after_pass(sim, pidx, h, h)
-            };
-            if winner == pidx { 1.0 } else { 0.0 }
+            self.rollout_value_with(sim, pidx, action, h, &|_, _| 0.0)
         }
     }
 
-    fn evaluate_worlds(
+    fn evaluate_worlds<P: Policy, F: Fn(&GameState, usize) -> f32>(
         &self,
         worlds: &[GameState],
         pidx: usize,
         action: Option<Action>,
         cutoff: Option<f32>,
-        lin: &LinearPolicy,
+        rollout_policy: &P,
+        leaf_fn: &F,
     ) -> f32 {
-        let h = HeuristicPolicy;
         let total = worlds.len();
         let total_f = total as f32;
         let mut sum_v = 0.0f32;
         let mut sim_buf: Option<GameState> = None;
+        let eval_mode = self.use_eval_rollout();
         for (w, world) in worlds.iter().enumerate() {
             if let Some(thresh) = cutoff {
                 let remaining = total - w;
-                let max_sum = if self.linear_rollout {
+                let max_sum = if eval_mode {
                     // Fractional leaves must use the same rounding as the actual
                     // sequential sum to give a strict upper bound.
                     (0..remaining).fold(sum_v, |acc, _| acc + 1.0)
@@ -158,27 +191,28 @@ impl FastFlatMcPolicy {
                 }
                 None => sim_buf.insert(world.clone()),
             };
-            sum_v += self.rollout_value(sim, pidx, action, &h, lin);
+            sum_v += self.rollout_value_with(sim, pidx, action, rollout_policy, leaf_fn);
         }
         sum_v / total_f
     }
 
-    fn shortlist(
+    fn shortlist_with<F: Fn(&GameState, usize) -> f32>(
         &self,
         gs: &GameState,
         pidx: usize,
         actions: &[Action],
-        lin: &LinearPolicy,
+        eval_fn: &F,
     ) -> Vec<(usize, f32)> {
+        let eval_mode = self.use_eval_rollout();
         let mut scored: Vec<(usize, f32)> = actions
             .iter()
             .enumerate()
             .filter(|(_, a)| !matches!(a, Action::Pass) && !is_dominated_play(gs, pidx, **a))
             .map(|(i, a)| {
-                let v = if self.linear_rollout {
+                let v = if eval_mode {
                     let mut sim = gs.clone();
                     apply_action_eval(&mut sim, pidx, *a);
-                    tactical_score(&lin.weights, gs, pidx, *a, &mut sim)
+                    tactical_score_with(eval_fn, gs, pidx, *a, &mut sim)
                 } else {
                     action_value(gs, pidx, a)
                 };
@@ -190,14 +224,26 @@ impl FastFlatMcPolicy {
         scored
     }
 
-    fn eval_shortlist(
+    #[cfg(test)]
+    fn shortlist(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        actions: &[Action],
+        lin: &LinearPolicy,
+    ) -> Vec<(usize, f32)> {
+        self.shortlist_with(gs, pidx, actions, &|s, p| score_with(&lin.weights, s, p))
+    }
+
+    fn eval_shortlist<P: Policy, F: Fn(&GameState, usize) -> f32>(
         &self,
         gs: &GameState,
         pidx: usize,
         actions: &[Action],
         scored: &[(usize, f32)],
         base_score: f32,
-        lin: &LinearPolicy,
+        rollout_policy: &P,
+        leaf_fn: &F,
     ) -> usize {
         if scored.is_empty() {
             return 0;
@@ -214,12 +260,12 @@ impl FastFlatMcPolicy {
         if scored[0].1 <= base_score {
             if let Some(pi) = pass_i {
                 let mut best_i = pi;
-                let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None, lin);
+                let mut best_wr = self.evaluate_worlds(&worlds, pidx, None, None, rollout_policy, leaf_fn);
                 if best_wr + self.margin >= 1.0 {
                     return best_i;
                 }
                 for &(i, _) in scored {
-                    let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), lin);
+                    let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), rollout_policy, leaf_fn);
                     if wr > best_wr + self.margin {
                         best_wr = wr;
                         best_i = i;
@@ -234,13 +280,13 @@ impl FastFlatMcPolicy {
 
         let top_i = scored[0].0;
         let mut best_i = top_i;
-        let mut best_wr = self.evaluate_worlds(&worlds, pidx, Some(actions[top_i]), None, lin);
+        let mut best_wr = self.evaluate_worlds(&worlds, pidx, Some(actions[top_i]), None, rollout_policy, leaf_fn);
         if best_wr + self.margin >= 1.0 {
             return best_i;
         }
 
         for &(i, _) in scored.iter().skip(1) {
-            let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), lin);
+            let wr = self.evaluate_worlds(&worlds, pidx, Some(actions[i]), Some(best_wr + self.margin), rollout_policy, leaf_fn);
             if wr > best_wr + self.margin {
                 best_wr = wr;
                 best_i = i;
@@ -250,7 +296,7 @@ impl FastFlatMcPolicy {
             }
         }
         if let Some(pi) = pass_i {
-            let wr = self.evaluate_worlds(&worlds, pidx, None, Some(best_wr + self.margin), lin);
+            let wr = self.evaluate_worlds(&worlds, pidx, None, Some(best_wr + self.margin), rollout_policy, leaf_fn);
             if wr > best_wr + self.margin {
                 best_i = pi;
             }
@@ -258,11 +304,18 @@ impl FastFlatMcPolicy {
         best_i
     }
 
-    fn choose_linear_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+    fn choose_eval_action<P: Policy, S: Fn(&GameState, usize) -> f32, L: Fn(&GameState, usize) -> f32>(
+        &self,
+        gs: &GameState,
+        pidx: usize,
+        actions: &[Action],
+        rollout_policy: &P,
+        shortlist_fn: &S,
+        leaf_fn: &L,
+    ) -> usize {
         if actions.len() <= 1 {
             return 0;
         }
-        let lin = LinearPolicy::default();
         let mut safe_count = 0usize;
         let mut first_safe = 0usize;
         let mut scored: Vec<(usize, f32)> = Vec::with_capacity(actions.len());
@@ -293,29 +346,26 @@ impl FastFlatMcPolicy {
             }
             safe_count += 1;
             if !is_dominated_play(gs, pidx, act) {
-                let v = tactical_score(&lin.weights, gs, pidx, act, sim);
+                let v = tactical_score_with(shortlist_fn, gs, pidx, act, sim);
                 scored.push((i, v));
             }
         }
-        if safe_count <= 1 {
-            return first_safe;
-        }
-        if scored.is_empty() {
+        if safe_count <= 1 || scored.is_empty() {
             return first_safe;
         }
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(self.top_k.max(1));
-        let base_score = score_with(&lin.weights, gs, pidx);
-        self.eval_shortlist(gs, pidx, actions, &scored, base_score, &lin)
+        let base_score = shortlist_fn(gs, pidx);
+        self.eval_shortlist(gs, pidx, actions, &scored, base_score, rollout_policy, leaf_fn)
     }
 
     fn choose_nonterminal_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         if actions.len() <= 1 {
             return 0;
         }
-        let lin = LinearPolicy::default();
-        let scored = self.shortlist(gs, pidx, actions, &lin);
-        self.eval_shortlist(gs, pidx, actions, &scored, 0.01, &lin)
+        let h = HeuristicPolicy;
+        let scored = self.shortlist_with(gs, pidx, actions, &|_, _| 0.0);
+        self.eval_shortlist(gs, pidx, actions, &scored, 0.01, &h, &|_, _| 0.0)
     }
 }
 
@@ -325,8 +375,17 @@ impl Policy for FastFlatMcPolicy {
     }
 
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        if self.linear_rollout {
-            self.choose_linear_action(gs, pidx, actions)
+        if self.nnue_rollout {
+            let n = NnuePolicy::default();
+            self.choose_eval_action(gs, pidx, actions, &n, &|s, p| nnue_eval(n.weights, s, p), &|s, p| nnue_value(n.weights, s, p))
+        } else if self.linear_rollout {
+            let lin = LinearPolicy::default();
+            if self.nnue_shortlist {
+                let n = NnuePolicy::default();
+                self.choose_eval_action(gs, pidx, actions, &lin, &|s, p| nnue_eval(n.weights, s, p), &|s, p| score_with(&lin.weights, s, p))
+            } else {
+                self.choose_eval_action(gs, pidx, actions, &lin, &|s, p| score_with(&lin.weights, s, p), &|s, p| score_with(&lin.weights, s, p))
+            }
         } else {
             crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
         }
