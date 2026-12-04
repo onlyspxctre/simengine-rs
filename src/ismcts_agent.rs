@@ -7,13 +7,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::action::{Action, AttackerInfo, ExileCost, Policy};
-use crate::agents::{
-    heuristic_block_plan, heuristic_cast_dispell, heuristic_combat_play, heuristic_discards,
-    heuristic_mulligan, heuristic_outrider_pay, heuristic_predict, heuristic_predict_opponent,
-    heuristic_respond_to_stack, heuristic_sand_monster, heuristic_scavenger_mode,
-    heuristic_sentinel_target, with_terminal_guard,
-};
+use crate::action::{Action, ExileCost};
+use crate::agents::{with_terminal_guard, MainPhasePolicy};
 use crate::engine::{apply_action_eval, legal_actions_into, step_tree_action};
 use crate::fastflatmc_agent::{determinize_world, sigmoid};
 use crate::linear_agent::{is_dominated_play, tactical_score_with};
@@ -591,83 +586,16 @@ impl IsmctsPolicy {
     }
 }
 
-impl Policy for IsmctsPolicy {
-    fn choose_combat_play(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        attackers: &[AttackerInfo],
-        before_blockers: bool,
-        actions: &[Action],
-    ) -> usize {
-        heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
-    }
-
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+impl MainPhasePolicy for IsmctsPolicy {
+    fn choose_main_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         with_terminal_guard(gs, pidx, actions, |safe| self.search_nonterminal(gs, pidx, safe))
-    }
-
-    fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
-        heuristic_outrider_pay(gs, pidx, cost)
-    }
-    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
-        heuristic_block_plan(gs, pidx, attackers)
-    }
-    fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
-        heuristic_mulligan(gs, pidx)
-    }
-    fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
-        heuristic_discards(gs, pidx, n)
-    }
-    fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
-        heuristic_sand_monster(gs, pidx, spell_id)
-    }
-    fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
-        heuristic_cast_dispell(gs, pidx, name)
-    }
-    fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
-        heuristic_respond_to_stack(gs, pidx)
-    }
-    fn predict(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        top: &[crate::state::CardInst],
-        is_prophecy: bool,
-    ) -> (Vec<usize>, Vec<usize>) {
-        heuristic_predict(gs, pidx, top, is_prophecy)
-    }
-    fn predict_opponent(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        opp_idx: usize,
-        top: &[crate::state::CardInst],
-    ) -> (Vec<usize>, Vec<usize>) {
-        heuristic_predict_opponent(gs, pidx, opp_idx, top)
-    }
-    fn scavenger_mode(&self, gs: &GameState, pidx: usize) -> bool {
-        heuristic_scavenger_mode(gs, pidx)
-    }
-    fn sentinel_target(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        allow_sleeping: bool,
-    ) -> Option<(usize, u32, i32)> {
-        heuristic_sentinel_target(gs, pidx, allow_sleeping)
-    }
-    fn chained_dragon_target(&self, gs: &GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) {
-        crate::agents::heuristic_chained_dragon_target(gs, pidx, dmg)
-    }
-    fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
-        crate::agents::heuristic_lightning_option(gs, pidx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::Policy;
     use crate::engine::{legal_actions, new_game, play_out_setup_for_test};
     use crate::registry::id_by_name;
     use crate::state::{CardInst, Flags, Patron};

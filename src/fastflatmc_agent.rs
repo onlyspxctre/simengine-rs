@@ -13,14 +13,13 @@
 //! Linear's tactical scorer (including mana setup), rolls out with Linear, and
 //! scores unfinished six-turn playouts with its position evaluator.
 
-use crate::action::{Action, AttackerInfo, Policy};
-use crate::agents::{action_value, heuristic_block_plan, HeuristicPolicy};
+use crate::action::{Action, Policy};
+use crate::agents::{action_value, HeuristicPolicy, MainPhasePolicy};
 use crate::engine::{apply_action_eval, play_out, play_out_after_pass, play_out_after_pass_until, play_out_until, MAX_TURNS};
 use crate::linear_agent::{is_dominated_play, score_with, tactical_score_with, LinearPolicy};
 use crate::nnue_agent::{nnue_eval, nnue_value, NnuePolicy};
 use crate::registry::card_def;
 use crate::state::{GameState, Rng};
-use crate::types::*;
 
 /// Horizon (in turns from root) for Linear-leaf rollouts in `FastFlatMC-lin`.
 const LINEAR_ROLLOUT_HORIZON: i32 = 6;
@@ -377,12 +376,8 @@ impl FastFlatMcPolicy {
     }
 }
 
-impl Policy for FastFlatMcPolicy {
-    fn choose_combat_play(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize {
-        crate::agents::heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
-    }
-
-    fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+impl MainPhasePolicy for FastFlatMcPolicy {
+    fn choose_main_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
         let mk_nnue = || match &self.nnue_weights {
             Some(w) => NnuePolicy::from_arc(std::sync::Arc::clone(w)),
             None => NnuePolicy::default(),
@@ -402,51 +397,12 @@ impl Policy for FastFlatMcPolicy {
             crate::agents::with_terminal_guard(gs, pidx, actions, |safe| self.choose_nonterminal_action(gs, pidx, safe))
         }
     }
-
-    fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
-        crate::agents::heuristic_outrider_pay(gs, pidx, cost)
-    }
-    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
-        heuristic_block_plan(gs, pidx, attackers)
-    }
-    fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
-        crate::agents::heuristic_mulligan(gs, pidx)
-    }
-    fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
-        crate::agents::heuristic_discards(gs, pidx, n)
-    }
-    fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
-        crate::agents::heuristic_sand_monster(gs, pidx, spell_id)
-    }
-    fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
-        crate::agents::heuristic_cast_dispell(gs, pidx, name)
-    }
-    fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
-        crate::agents::heuristic_respond_to_stack(gs, pidx)
-    }
-    fn predict(&self, gs: &GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) {
-        crate::agents::heuristic_predict(gs, pidx, top, is_prophecy)
-    }
-    fn predict_opponent(&self, gs: &GameState, pidx: usize, opp_idx: usize, top: &[crate::state::CardInst]) -> (Vec<usize>, Vec<usize>) {
-        crate::agents::heuristic_predict_opponent(gs, pidx, opp_idx, top)
-    }
-    fn scavenger_mode(&self, gs: &GameState, pidx: usize) -> bool {
-        crate::agents::heuristic_scavenger_mode(gs, pidx)
-    }
-    fn sentinel_target(&self, gs: &GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> {
-        crate::agents::heuristic_sentinel_target(gs, pidx, allow_sleeping)
-    }
-    fn chained_dragon_target(&self, gs: &GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) {
-        crate::agents::heuristic_chained_dragon_target(gs, pidx, dmg)
-    }
-    fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
-        crate::agents::heuristic_lightning_option(gs, pidx)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::*;
     use crate::engine::new_game;
     use crate::registry::id_by_name;
     use crate::state::{CardInst, Flags};

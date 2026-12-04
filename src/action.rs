@@ -99,6 +99,33 @@ pub enum Choice {
 /// The agent policy interface. Decoupled: the engine presents legal actions and
 /// the agent returns the index of the one to take. No engine mutation by the
 /// agent. A separate method handles the small Category-A choices.
+///
+/// Most agents only change `choose_action`: implement [`MainPhasePolicy`] and
+/// every other decision falls through to the Heuristic agent. Implement
+/// `Policy` directly only for scripted or wrapper policies.
+///
+/// The defaults below are the *bare-rules* fallbacks used by scripted test
+/// policies and `NullPolicy`. They are deliberately simple; none of them is a
+/// strategy any production agent uses:
+///
+/// | Decision                | Bare-rules default                        |
+/// |-------------------------|-------------------------------------------|
+/// | `allows_interrupts`     | true                                      |
+/// | `reveal_death_ward`     | always reveal (no agent overrides this)   |
+/// | `outrider_pay`          | never pay                                 |
+/// | `mulligan`              | keep all                                  |
+/// | `discards`              | discard nothing (hand stays over the cap) |
+/// | `choose_blocks`         | no blocks                                 |
+/// | `sand_monster`          | never                                     |
+/// | `cast_dispell`          | never                                     |
+/// | `choose_combat_play`    | pass                                      |
+/// | `respond_to_stack`      | pass                                      |
+/// | `predict`               | Prophecy: all to bottom; else keep order  |
+/// | `predict_opponent`      | keep order                                |
+/// | `scavenger_mode`        | reclaim only when the deck is nearly out  |
+/// | `sentinel_target`       | simple counter-target rule                |
+/// | `chained_dragon_target` | always hit the enemy hero                 |
+/// | `lightning_option`      | pay at <= 10 vitality, else take 2        |
 pub trait Policy {
     /// Whether this policy can ever cast interrupt spells (Sand Monster /
     /// Dispell) or stack/combat responses. `NullPolicy` returns `false` so
@@ -111,6 +138,7 @@ pub trait Policy {
     fn choose_action(&self, gs: &crate::state::GameState, pidx: usize, actions: &[Action]) -> usize;
 
     /// Yes/no: reveal Death Ward against incoming lethal. Default: always.
+    /// No agent implements a real decision here; every agent reveals.
     fn reveal_death_ward(&self, _gs: &crate::state::GameState, _pidx: usize, _incoming: i32) -> bool {
         true
     }
@@ -125,7 +153,7 @@ pub trait Policy {
         Vec::new()
     }
 
-    /// Discard to hand size: return hand indices to discard.
+    /// Discard to hand size: return hand indices to discard. Default: none.
     fn discards(&self, _gs: &crate::state::GameState, _pidx: usize, _n: usize) -> Vec<usize> {
         Vec::new()
     }

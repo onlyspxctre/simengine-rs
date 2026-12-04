@@ -9,7 +9,7 @@
 use crate::action::{Action, AttackerInfo, ExileCost, Policy};
 use crate::card_hooks_impls::FLAME_SPEAR_DAMAGE;
 use crate::engine::{
-    apply_action_eval, hand_cast_cost, legal_actions, legal_cast_speed, should_send_attacker,
+    apply_action_eval, hand_cast_cost, legal_cast_speed, should_send_attacker,
 };
 use crate::registry::card_def;
 use crate::state::{CardInst, GameState, Patron, Player};
@@ -2266,43 +2266,38 @@ pub(crate) fn heuristic_choice(gs: &GameState, pidx: usize, actions: &[Action]) 
     best
 }
 
-/// HeuristicAgent: deck-aware tactical policy adapted from Python `ai.py`.
-pub struct HeuristicPolicy;
+/// An agent that chooses its own main-phase actions and plays every other
+/// decision (blocks, combat plays, responses, mulligans, Predict, ...) exactly
+/// like the Heuristic agent. All production agents are built this way.
+///
+/// Implement this instead of `Policy`; the blanket impl below supplies the
+/// rest. To give an agent its own blocking (say), implement `Policy` directly.
+pub trait MainPhasePolicy {
+    fn choose_main_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize;
+}
 
-impl Policy for HeuristicPolicy {
+impl<T: MainPhasePolicy> Policy for T {
     fn choose_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
-        with_terminal_guard(gs, pidx, actions, |safe| heuristic_choice(gs, pidx, safe))
+        self.choose_main_action(gs, pidx, actions)
     }
-
     fn outrider_pay(&self, gs: &GameState, pidx: usize, cost: i32) -> bool {
         heuristic_outrider_pay(gs, pidx, cost)
     }
-
     fn mulligan(&self, gs: &GameState, pidx: usize) -> Vec<usize> {
         heuristic_mulligan(gs, pidx)
     }
-
     fn discards(&self, gs: &GameState, pidx: usize, n: usize) -> Vec<usize> {
         heuristic_discards(gs, pidx, n)
     }
-
-    fn choose_blocks(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        attackers: &[AttackerInfo],
-    ) -> Vec<Option<u32>> {
+    fn choose_blocks(&self, gs: &GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> {
         heuristic_block_plan(gs, pidx, attackers)
     }
-
     fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
         heuristic_sand_monster(gs, pidx, spell_id)
     }
-
     fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
         heuristic_cast_dispell(gs, pidx, name)
     }
-
     fn choose_combat_play(
         &self,
         gs: &GameState,
@@ -2313,54 +2308,34 @@ impl Policy for HeuristicPolicy {
     ) -> usize {
         heuristic_combat_play(gs, pidx, attackers, before_blockers, actions)
     }
-
     fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
         heuristic_respond_to_stack(gs, pidx)
     }
-
-    fn predict(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        top: &[CardInst],
-        is_prophecy: bool,
-    ) -> (Vec<usize>, Vec<usize>) {
+    fn predict(&self, gs: &GameState, pidx: usize, top: &[CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) {
         heuristic_predict(gs, pidx, top, is_prophecy)
     }
-
-    fn predict_opponent(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        opp_idx: usize,
-        top: &[CardInst],
-    ) -> (Vec<usize>, Vec<usize>) {
+    fn predict_opponent(&self, gs: &GameState, pidx: usize, opp_idx: usize, top: &[CardInst]) -> (Vec<usize>, Vec<usize>) {
         heuristic_predict_opponent(gs, pidx, opp_idx, top)
     }
-
     fn scavenger_mode(&self, gs: &GameState, pidx: usize) -> bool {
         heuristic_scavenger_mode(gs, pidx)
     }
-
-    fn sentinel_target(
-        &self,
-        gs: &GameState,
-        pidx: usize,
-        allow_sleeping: bool,
-    ) -> Option<(usize, u32, i32)> {
+    fn sentinel_target(&self, gs: &GameState, pidx: usize, allow_sleeping: bool) -> Option<(usize, u32, i32)> {
         heuristic_sentinel_target(gs, pidx, allow_sleeping)
     }
-
     fn chained_dragon_target(&self, gs: &GameState, pidx: usize, dmg: i32) -> (bool, usize, u32) {
         heuristic_chained_dragon_target(gs, pidx, dmg)
     }
-
     fn lightning_option(&self, gs: &GameState, pidx: usize) -> u8 {
         heuristic_lightning_option(gs, pidx)
     }
 }
 
-#[allow(dead_code)]
-fn _unused(gs: &GameState, pidx: usize) {
-    let _ = legal_actions(gs, pidx);
+/// HeuristicAgent: deck-aware tactical policy adapted from Python `ai.py`.
+pub struct HeuristicPolicy;
+
+impl MainPhasePolicy for HeuristicPolicy {
+    fn choose_main_action(&self, gs: &GameState, pidx: usize, actions: &[Action]) -> usize {
+        with_terminal_guard(gs, pidx, actions, |safe| heuristic_choice(gs, pidx, safe))
+    }
 }
