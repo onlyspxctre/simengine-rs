@@ -629,15 +629,17 @@ mod rules {
         assert_eq!(gs.players[0].graveyard[0].uid, axe);
     }
 
-    fn built_in_policies() -> [Box<dyn Policy>; 7] {
+    fn built_in_policies() -> [Box<dyn Policy>; 8] {
         use crate::{agents::HeuristicPolicy, fastflatmc_agent::FastFlatMcPolicy,
-                    flatmc_agent::FlatMcPolicy, linear_agent::LinearPolicy, mcts_agent::MctsPolicy,
-                    wideflatmc_agent::WideFlatMcPolicy};
+                    flatmc_agent::FlatMcPolicy, ismcts_agent::IsmctsPolicy,
+                    linear_agent::LinearPolicy, nnue_agent::NnuePolicy};
         [Box::new(HeuristicPolicy), Box::new(LinearPolicy { weights: [0.0; 21] }),
-         Box::new(MctsPolicy::default()), Box::new(FlatMcPolicy::default()),
+         Box::new(FlatMcPolicy::default()),
          Box::new(FastFlatMcPolicy::default()),
          Box::new(FastFlatMcPolicy { linear_rollout: true, ..Default::default() }),
-         Box::new(WideFlatMcPolicy::default())]
+         Box::new(NnuePolicy::default()),
+         Box::new(FastFlatMcPolicy { nnue_rollout: true, ..Default::default() }),
+         Box::new(IsmctsPolicy::default())]
     }
 
     fn spear_and_omega(omega_vitality: i32) -> (GameState, u32) {

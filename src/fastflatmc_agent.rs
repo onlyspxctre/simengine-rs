@@ -26,7 +26,7 @@ use crate::types::*;
 const LINEAR_ROLLOUT_HORIZON: i32 = 6;
 
 #[inline]
-fn sigmoid(z: f32) -> f32 {
+pub(crate) fn sigmoid(z: f32) -> f32 {
     if z >= 0.0 {
         1.0 / (1.0 + (-z).exp())
     } else {
@@ -60,26 +60,32 @@ impl Default for FastFlatMcPolicy {
     }
 }
 
+/// Redraw opponent hidden non-token hand cards and shuffle own library for
+/// single-observer determinized search from `root`'s perspective.
+pub(crate) fn determinize_world(gs: &mut GameState, root: usize, rng: &mut Rng) {
+    let opp = 1 - root;
+    let opp_hand = &mut gs.players[opp].hand;
+    let opp_deck = &mut gs.players[opp].main_deck;
+    let hand_len_before = opp_hand.len();
+    // Preserve the input to the shuffle and the front-of-deck draw order.
+    // Reordering either changes the hidden worlds for an existing seed.
+    opp_hand.retain(|c| {
+        if card_def(c.id).is_token {
+            true
+        } else {
+            opp_deck.push(c.clone());
+            false
+        }
+    });
+    let redraw = hand_len_before - opp_hand.len();
+    rng.shuffle(opp_deck);
+    opp_hand.extend(opp_deck.drain(..redraw));
+    rng.shuffle(&mut gs.players[root].main_deck);
+}
+
 impl FastFlatMcPolicy {
     fn determinize(&self, gs: &mut GameState, root: usize, rng: &mut Rng) {
-        let opp = 1 - root;
-        let opp_hand = &mut gs.players[opp].hand;
-        let opp_deck = &mut gs.players[opp].main_deck;
-        let hand_len_before = opp_hand.len();
-        // Preserve the input to the shuffle and the front-of-deck draw order.
-        // Reordering either changes the hidden worlds for an existing seed.
-        opp_hand.retain(|c| {
-            if card_def(c.id).is_token {
-                true
-            } else {
-                opp_deck.push(c.clone());
-                false
-            }
-        });
-        let redraw = hand_len_before - opp_hand.len();
-        rng.shuffle(opp_deck);
-        opp_hand.extend(opp_deck.drain(..redraw));
-        rng.shuffle(&mut gs.players[root].main_deck);
+        determinize_world(gs, root, rng);
     }
 
     fn build_worlds(&self, gs: &GameState, pidx: usize, base_seed: u64) -> Vec<GameState> {

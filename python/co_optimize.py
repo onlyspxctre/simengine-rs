@@ -24,7 +24,7 @@ from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 JUDGES = (1, 0)  # Linear (80%) and Heuristic (20%)
 JUDGE_WEIGHTS = {1: 0.8, 0: 0.2, "Linear": 0.8, "Heuristic": 0.2}
-FASTFLATMC_LIN = 5
+FASTFLATMC_LIN = 4
 MAX_FAST_HOLDOUT_GAMES = 500
 OUTLIER_PER_COPY_PP = 5.0
 NEUTRAL_AVG_OUTLIER_PP = 2.5

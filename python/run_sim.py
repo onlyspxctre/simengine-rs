@@ -5,12 +5,12 @@ round-robin for a preset under a chosen agent, printing a per-cell win-rate
 matrix (so individual matchups are easy to read) plus per-deck averages and the
 meta spread. Supports per-version faithful rules + card overrides.
 
-Agents: 0 heuristic, 1 linear, 2 mcts, 3 flatmc, 4 fastflatmc, 5 fastflatmc-linear,
-        6 wideflatmc.
+Agents: 0 heuristic, 1 linear, 2 flatmc, 3 fastflatmc, 4 fastflatmc-lin,
+        5 neural, 6 nnue, 7 fastflatmc-nnue, 8 fastflatmc-nnue-lin.
 
 Usage:
     python3 python/run_sim.py --version edge --agent 1 -n 1000
-    python3 python/run_sim.py --version v1  --agent 6 -n 200   # strong referee on v1
+    python3 python/run_sim.py --version v1  --agent 4 -n 200   # strong referee on v1
 """
 
 from __future__ import annotations
@@ -24,8 +24,12 @@ import time
 import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
-AGENT_NAMES = {0: "Heuristic", 1: "Linear", 2: "MCTS", 3: "FlatMC",
-               4: "FastFlatMC", 5: "FastFlatMC-lin", 6: "WideFlatMC"}
+AGENT_NAMES = {
+    0: "Heuristic", 1: "Linear", 2: "FlatMC", 3: "FastFlatMC",
+    4: "FastFlatMC-lin", 5: "Neural", 6: "NNUE",
+    7: "FastFlatMC-NNUE", 8: "FastFlatMC-NNUE-lin", 9: "ISMCTS-NNUE",
+    10: "ISMCTS-CardNet",
+}
 
 
 def wilson(w, n, z=1.96):

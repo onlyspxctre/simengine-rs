@@ -565,7 +565,7 @@ pub fn collect_ppo_rollout(
                 let p_nn = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7));
                 let opp = match opp_mode {
                     1 => crate::AgentPolicy::Linear(LinearPolicy::default()),
-                    5 => crate::AgentPolicy::FastFlatMc(FastFlatMcPolicy {
+                    4 => crate::AgentPolicy::FastFlatMc(FastFlatMcPolicy {
                         linear_rollout: true,
                         seed: seed.wrapping_mul(13),
                         ..Default::default()

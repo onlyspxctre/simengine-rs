@@ -10,23 +10,20 @@ pub mod engine;
 pub mod agents;
 pub mod weights;
 pub mod linear_agent;
-pub mod mcts_agent;
 pub mod flatmc_agent;
 pub mod fastflatmc_agent;
-pub mod wideflatmc_agent;
 pub mod nn_obs;
 pub mod neural_agent;
 pub mod nnue_weights;
 pub mod nnue_agent;
+pub mod ismcts_agent;
 #[cfg(test)]
 mod tests;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;
-use crate::mcts_agent::MctsPolicy;
 use crate::flatmc_agent::FlatMcPolicy;
 use crate::fastflatmc_agent::FastFlatMcPolicy;
-use crate::wideflatmc_agent::WideFlatMcPolicy;
 use crate::engine::{new_game, play_game};
 use crate::state::Flags;
 use rayon::prelude::*;
@@ -234,12 +231,11 @@ fn overrides_from_dict(
 pub(crate) enum AgentPolicy {
     Heuristic(HeuristicPolicy),
     Linear(LinearPolicy),
-    Mcts(MctsPolicy),
     FlatMc(FlatMcPolicy),
     FastFlatMc(FastFlatMcPolicy),
-    WideFlatMc(WideFlatMcPolicy),
     Neural(crate::neural_agent::NeuralPolicy),
     Nnue(crate::nnue_agent::NnuePolicy),
+    Ismcts(crate::ismcts_agent::IsmctsPolicy),
 }
 
 macro_rules! delegate_policy {
@@ -247,12 +243,11 @@ macro_rules! delegate_policy {
         match $self {
             AgentPolicy::Heuristic(p) => p.$method($($arg),*),
             AgentPolicy::Linear(p) => p.$method($($arg),*),
-            AgentPolicy::Mcts(p) => p.$method($($arg),*),
             AgentPolicy::FlatMc(p) => p.$method($($arg),*),
             AgentPolicy::FastFlatMc(p) => p.$method($($arg),*),
-            AgentPolicy::WideFlatMc(p) => p.$method($($arg),*),
             AgentPolicy::Neural(p) => p.$method($($arg),*),
             AgentPolicy::Nnue(p) => p.$method($($arg),*),
+            AgentPolicy::Ismcts(p) => p.$method($($arg),*),
         }
     };
 }
@@ -292,28 +287,38 @@ fn run_one(
 ) -> usize {
     let mut gs = new_game(deck0, color0, deck1, color1, flags, seed);
     gs.overrides = overrides.clone().into();
-    // agent codes: 0 heuristic, 1 linear (optional custom weights), 2 mcts, ...
+    // agent codes: 0 heuristic, 1 linear, 2 flatmc, 3 fastflatmc, 4 fastflatmc-lin,
+    // 5 neural, 6 nnue, 7 fastflatmc-nnue, 8 fastflatmc-nnue-lin, 9 ismcts-nnue, 10 ismcts-cardnet
     let mk = |code: u8, seed: u64, seat: u8| -> AgentPolicy {
         match code {
             1 => AgentPolicy::Linear(match lin_w {
                 Some(w) => LinearPolicy { weights: w },
                 None => LinearPolicy::default(),
             }),
-            2 => AgentPolicy::Mcts(MctsPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            3 => AgentPolicy::FlatMc(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            4 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            5 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            6 => AgentPolicy::WideFlatMc(WideFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            7 => {
+            2 => AgentPolicy::FlatMc(FlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            3 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            4 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            5 => {
                 if let Some(w) = nn_w {
                     AgentPolicy::Neural(crate::neural_agent::NeuralPolicy { weights: std::sync::Arc::clone(w) })
                 } else {
                     AgentPolicy::Heuristic(HeuristicPolicy)
                 }
             }
-            8 => AgentPolicy::Nnue(crate::nnue_agent::NnuePolicy::default()),
-            9 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { nnue_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
-            10 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, nnue_shortlist: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            6 => AgentPolicy::Nnue(crate::nnue_agent::NnuePolicy::default()),
+            7 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { nnue_rollout: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            8 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, nnue_shortlist: true, seed: seed.wrapping_mul(7).wrapping_add(seat as u64), ..Default::default() }),
+            9 => AgentPolicy::Ismcts(crate::ismcts_agent::IsmctsPolicy::with_seed(seed.wrapping_mul(7).wrapping_add(seat as u64))),
+            10 => {
+                if let Some(w) = nn_w {
+                    AgentPolicy::Ismcts(crate::ismcts_agent::IsmctsPolicy::with_cardnet(
+                        std::sync::Arc::clone(w),
+                        seed.wrapping_mul(7).wrapping_add(seat as u64),
+                    ))
+                } else {
+                    AgentPolicy::Heuristic(HeuristicPolicy)
+                }
+            }
             _ => AgentPolicy::Heuristic(HeuristicPolicy),
         }
     };

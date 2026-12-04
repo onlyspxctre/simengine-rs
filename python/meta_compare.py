@@ -50,16 +50,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
     ap.add_argument("--agents", default="0,1,4,6",
-                    help="comma-separated agent codes (default heuristic,linear,fastflatmc,wideflatmc)")
+                    help="comma-separated agent codes (default heuristic,linear,fastflatmc-lin,nnue)")
     ap.add_argument("-n", "--games", type=int, default=600, help="games per pairing per agent")
     args = ap.parse_args()
 
     agents = [int(x) for x in args.agents.split(",")]
-    # Lower game counts for expensive agents (2 mcts, 3/6 flatmc variants).
+    # Lower game counts for expensive rollout agents.
     def n_for(a):
-        if a == 2:
-            return min(args.games, 120)
-        if a in (3, 5, 6):
+        if a in (2, 4, 7, 8, 9, 10):
             return min(args.games, 300)
         return args.games
 

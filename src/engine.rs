@@ -556,6 +556,38 @@ pub(crate) fn play_out_after_pass_until<P0: Policy, P1: Policy>(
     gs.winner
 }
 
+/// Advance one tree-search step from `(gs, pidx)` taking `act`.
+/// Non-Pass actions call `apply_action_eval`; `Action::Pass` runs `end_phase`,
+/// hands priority to the next active player (honoring extra turns), increments
+/// `turn_number` (finalizing at `MAX_TURNS`), and runs the next `draw_phase`.
+pub(crate) fn step_tree_action(gs: &mut GameState, pidx: usize, act: Action) {
+    if act != Action::Pass {
+        apply_action_eval(gs, pidx, act);
+        return;
+    }
+    if gs.winner.is_some() {
+        return;
+    }
+    let hp = crate::agents::HeuristicPolicy;
+    end_phase(gs, pidx, &hp, &hp);
+    if gs.winner.is_some() {
+        return;
+    }
+    if gs.skip_opponent_turn_owner == Some(pidx) {
+        gs.skip_opponent_turn_owner = None;
+        gs.active_player = pidx;
+    } else {
+        gs.active_player = 1 - pidx;
+    }
+    if gs.turn_number >= MAX_TURNS {
+        finalize(gs);
+        return;
+    }
+    gs.turn_number += 1;
+    let next = gs.active_player;
+    draw_phase(gs, next, &hp, &hp);
+}
+
 #[inline]
 fn continue_loop<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1, _fresh: bool) {
     continue_loop_until(gs, a0, a1, MAX_TURNS);
