@@ -19,6 +19,8 @@ pub mod nnue_agent;
 pub mod ismcts_agent;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod golden;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;
