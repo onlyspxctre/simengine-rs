@@ -338,7 +338,7 @@ impl crate::action::Policy for AgentPolicy {
     fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { delegate_policy!(self, discards(gs, pidx, n)) }
     fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> { delegate_policy!(self, choose_blocks(gs, pidx, attackers)) }
     fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { delegate_policy!(self, sand_monster(gs, pidx, spell_id)) }
-    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { delegate_policy!(self, cast_dispell(gs, pidx, name)) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, perm_id: CardId) -> bool { delegate_policy!(self, cast_dispell(gs, pidx, perm_id)) }
     fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo], before_blockers: bool, actions: &[crate::action::Action]) -> usize { delegate_policy!(self, choose_combat_play(gs, pidx, attackers, before_blockers, actions)) }
     fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<crate::action::Action> { delegate_policy!(self, respond_to_stack(gs, pidx)) }
     fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { delegate_policy!(self, predict(gs, pidx, top, is_prophecy)) }
@@ -626,7 +626,7 @@ impl crate::action::Policy for NnueRankCollector {
     fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { self.inner.discards(gs, pidx, n) }
     fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> { self.inner.choose_blocks(gs, pidx, attackers) }
     fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { self.inner.sand_monster(gs, pidx, spell_id) }
-    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { self.inner.cast_dispell(gs, pidx, name) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, perm_id: CardId) -> bool { self.inner.cast_dispell(gs, pidx, perm_id) }
     fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo], before_blockers: bool, actions: &[crate::action::Action]) -> usize { self.inner.choose_combat_play(gs, pidx, attackers, before_blockers, actions) }
     fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<crate::action::Action> { self.inner.respond_to_stack(gs, pidx) }
     fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { self.inner.predict(gs, pidx, top, is_prophecy) }
@@ -823,7 +823,7 @@ impl crate::action::Policy for IsmctsSelfPlayCollector {
     fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { self.inner.discards(gs, pidx, n) }
     fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo]) -> Vec<Option<u32>> { self.inner.choose_blocks(gs, pidx, attackers) }
     fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { self.inner.sand_monster(gs, pidx, spell_id) }
-    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { self.inner.cast_dispell(gs, pidx, name) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, perm_id: CardId) -> bool { self.inner.cast_dispell(gs, pidx, perm_id) }
     fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[crate::action::AttackerInfo], before_blockers: bool, actions: &[crate::action::Action]) -> usize { self.inner.choose_combat_play(gs, pidx, attackers, before_blockers, actions) }
     fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<crate::action::Action> { self.inner.respond_to_stack(gs, pidx) }
     fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { self.inner.predict(gs, pidx, top, is_prophecy) }

@@ -1832,8 +1832,7 @@ fn check_dispell<P0: Policy, P1: Policy>(
     if !gs.can_pay(opp, col, gray) {
         return false;
     }
-    let name = card_def(perm_id).name;
-    let want = if opp == 0 { a0.cast_dispell(gs, opp, name) } else { a1.cast_dispell(gs, opp, name) };
+    let want = if opp == 0 { a0.cast_dispell(gs, opp, perm_id) } else { a1.cast_dispell(gs, opp, perm_id) };
     if !want {
         return false;
     }

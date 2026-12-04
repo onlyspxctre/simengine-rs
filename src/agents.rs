@@ -113,78 +113,78 @@ pub fn heuristic_mulligan(gs: &GameState, pidx: usize) -> Vec<usize> {
     let enrage = is_enrage_legion(p);
     let ctrl_ankh = is_control_ankhena(p);
 
-    let has_in_hand = |names: &[&str]| p.hand.iter().any(|c| names.contains(&c.name()));
-    let mut seen: Vec<&'static str> = Vec::new();
+    let has_in_hand = |ids: &[Card]| p.hand.iter().any(|c| ids.contains(&c.id));
+    let mut seen: Vec<Card> = Vec::new();
     let mut toss = Vec::new();
 
     for (i, c) in p.hand.iter().enumerate() {
-        let name = c.name();
-        let dup = seen.contains(&name);
+        let id = c.id;
+        let dup = seen.contains(&id);
         let keep = match p.color {
             Faction::Legion if !enrage => {
                 matches!(
-                    name,
-                    "Scarlet Defect"
-                        | "Crimson Cavalier"
-                        | "Crimson Stained Axe"
-                        | "Heedless Legionnaire"
-                        | "Greedy Goblin"
-                ) || (name == "Flame Spear" && opp_color == Faction::Ankhena)
-                    || (name == "Flurry" && opp_color == Faction::Arcadia)
-                    || (name == "Scarlet Vanguard" && has_in_hand(&["Flurry"]))
+                    id,
+                    Card::ScarletDefect
+                        | Card::CrimsonCavalier
+                        | Card::CrimsonStainedAxe
+                        | Card::HeedlessLegionnaire
+                        | Card::GreedyGoblin
+                ) || (id == Card::FlameSpear && opp_color == Faction::Ankhena)
+                    || (id == Card::Flurry && opp_color == Faction::Arcadia)
+                    || (id == Card::ScarletVanguard && has_in_hand(&[Card::Flurry]))
             }
             Faction::Legion => {
                 matches!(
-                    name,
-                    "Scarlet Defect"
-                        | "Scarlet Vanguard"
-                        | "Heedless Legionnaire"
-                        | "Chained Dragon"
-                ) || (name == "Flurry"
-                    && has_in_hand(&["Scarlet Vanguard", "Wartorn Barbarian", "Chained Dragon"]))
-                    || (name == "Scorn" && has_in_hand(&["Chained Dragon"]))
-                    || (name == "Flame Spear" && opp_color == Faction::Legion)
+                    id,
+                    Card::ScarletDefect
+                        | Card::ScarletVanguard
+                        | Card::HeedlessLegionnaire
+                        | Card::ChainedDragon
+                ) || (id == Card::Flurry
+                    && has_in_hand(&[Card::ScarletVanguard, Card::WartornBarbarian, Card::ChainedDragon]))
+                    || (id == Card::Scorn && has_in_hand(&[Card::ChainedDragon]))
+                    || (id == Card::FlameSpear && opp_color == Faction::Legion)
             }
             Faction::Ankhena if !ctrl_ankh => {
                 matches!(
-                    name,
-                    "Dustbound Scavenger"
-                        | "Displaced Warrior"
-                        | "Fruit of Eternality"
-                        | "Time Passage"
-                ) || (name == "Sand Spear" && !dup)
-                    || (name == "The Godrays" && opp_color == Faction::Legion && !dup)
-                    || (name == "Shifting Entropy" && opp_color == Faction::Arcadia && !dup)
+                    id,
+                    Card::DustboundScavenger
+                        | Card::DisplacedWarrior
+                        | Card::FruitOfEternality
+                        | Card::TimePassage
+                ) || (id == Card::SandSpear && !dup)
+                    || (id == Card::TheGodrays && opp_color == Faction::Legion && !dup)
+                    || (id == Card::ShiftingEntropy && opp_color == Faction::Arcadia && !dup)
             }
             Faction::Ankhena => {
                 matches!(
-                    name,
-                    "Embalmed Corpse"
-                        | "Dustbound Scavenger"
-                        | "Fruit of Eternality"
-                        | "Time Passage"
-                ) || (name == "The Godrays" && opp_color == Faction::Legion && !dup)
-                    || (name == "Shifting Entropy" && opp_color == Faction::Arcadia && !dup)
-                    || (name == "Warped Reality" && opp_color == Faction::Arcadia && !dup)
+                    id,
+                    Card::EmbalmedCorpse
+                        | Card::DustboundScavenger
+                        | Card::FruitOfEternality
+                        | Card::TimePassage
+                ) || (id == Card::TheGodrays && opp_color == Faction::Legion && !dup)
+                    || (id == Card::ShiftingEntropy && opp_color == Faction::Arcadia && !dup)
+                    || (id == Card::WarpedReality && opp_color == Faction::Arcadia && !dup)
             }
             Faction::Arcadia => {
                 matches!(
-                    name,
-                    "Scholar of Arcadia"
-                        | "Clairvoyant Mage"
-                        | "Mana Shield"
-                        | "Beta Defender"
-                        | "Null Golem"
-                        | "Manaborn Centipede"
-                ) || (name == "Mana Slice" && (opp_color == Faction::Legion || !dup))
-                    || (name == "Ancient Prophecy" && opp_color == Faction::Legion && !dup)
-                    || (name == "Flash of Knowledge" && !dup)
+                    id,
+                    Card::ScholarOfArcadia
+                        | Card::ClairvoyantMage
+                        | Card::ManaShield
+                        | Card::BetaDefender
+                        | Card::NullGolem
+                        | Card::ManabornCentipede
+                ) || (id == Card::ManaSlice && (opp_color == Faction::Legion || !dup))
+                    || (id == Card::AncientProphecy && opp_color == Faction::Legion && !dup)
+                    || (id == Card::FlashOfKnowledge && !dup)
             }
             Faction::Neutral => gs.printed_total_cost(c.id) <= 3,
         };
         if keep {
             if !dup {
-                seen.push(name);
+                seen.push(id);
             }
         } else {
             toss.push(i);
@@ -225,34 +225,31 @@ pub fn heuristic_sand_monster(gs: &GameState, pidx: usize, spell_id: CardId) -> 
         return false;
     }
     if matches!(
-        d.name,
-        "Galactic Collapse"
-            | "Meteor Shower"
-            | "Lightning"
-            | "Banish"
-            | "Flame Spear"
-            | "Decapitate"
-            | "Ancient Prophecy"
-            | "Flash of Knowledge"
-            | "Dispell"
-            | "Spoils of War"
-            | "Shackling Chains"
-            | "Retrospection"
-            | "Death Ward"
+        d.id,
+        Card::GalacticCollapse
+            | Card::MeteorShower
+            | Card::Lightning
+            | Card::Banish
+            | Card::FlameSpear
+            | Card::Decapitate
+            | Card::AncientProphecy
+            | Card::FlashOfKnowledge
+            | Card::Dispell
+            | Card::SpoilsOfWar
+            | Card::ShacklingChains
+            | Card::Retrospection
+            | Card::DeathWard
     ) {
         return true;
     }
-    if d.name == "Mana Shield" && gs.active_player == pidx {
+    if d.id == Card::ManaShield && gs.active_player == pidx {
         return true;
     }
-    if matches!(d.name, "Scorn" | "Flurry") {
+    if matches!(d.id, Card::Scorn | Card::Flurry) {
         let opp = 1 - pidx;
         let opp_enrage = gs.players[opp].board.iter().any(|pt| {
             !pt.is_asleep()
-                && matches!(
-                    pt.name(),
-                    "Chained Dragon" | "Wartorn Barbarian" | "Scarlet Vanguard"
-                )
+                && matches!(pt.id, Card::ChainedDragon | Card::WartornBarbarian | Card::ScarletVanguard)
         });
         let my_1hp = gs.players[pidx]
             .board
@@ -266,14 +263,14 @@ pub fn heuristic_sand_monster(gs: &GameState, pidx: usize, spell_id: CardId) -> 
 }
 
 /// Dispell interrupt decision (mirrors Python `should_cast_dispell`).
-pub fn heuristic_cast_dispell(gs: &GameState, pidx: usize, name: &str) -> bool {
+pub fn heuristic_cast_dispell(gs: &GameState, pidx: usize, perm_id: CardId) -> bool {
     if matches!(
-        name,
-        "Death Ward" | "The Godrays" | "Shifting Entropy" | "Lightning"
+        perm_id,
+        Card::DeathWard | Card::TheGodrays | Card::ShiftingEntropy | Card::Lightning
     ) {
         return true;
     }
-    if name == "Warped Reality" {
+    if perm_id == Card::WarpedReality {
         let p = &gs.players[pidx];
         return (p.hand.len() as i32) > p.sources_total + 1;
     }
@@ -302,10 +299,7 @@ pub fn heuristic_predict(
             .map(|pt| pt.current_attack(gs))
             .sum();
         if top.len() == 3
-            && matches!(
-                top[ranked[0].0].name(),
-                "Galactic Collapse" | "Meteor Shower"
-            )
+            && matches!(top[ranked[0].0].id, Card::GalacticCollapse | Card::MeteorShower)
             && p.sources_total >= 7
             && opp_threat < 8
         {
@@ -360,8 +354,8 @@ pub fn heuristic_scavenger_mode(gs: &GameState, pidx: usize) -> bool {
     if ctrl_ankh || p.graveyard.len() < 10 {
         return false;
     }
-    let has_drag_in_hand = p.hand.iter().any(|c| c.name() == "Slumbering Dragon");
-    !has_drag_in_hand && p.graveyard.iter().any(|c| c.name() == "Slumbering Dragon")
+    let has_drag_in_hand = p.hand.iter().any(|c| c.id == Card::SlumberingDragon);
+    !has_drag_in_hand && p.graveyard.iter().any(|c| c.id == Card::SlumberingDragon)
 }
 
 /// Sentinel of Ritual Bloom counter target (mirrors Python `choose_sentinel_target`).
@@ -715,9 +709,9 @@ pub fn heuristic_combat_play(
                 continue;
             };
             let pt = &gs.players[side].board[j];
-            match p.hand[hand_idx].name() {
-                "Decapitate" if a.attack > h => return i,
-                "Flame Spear"
+            match p.hand[hand_idx].id {
+                Card::Decapitate if a.attack > h => return i,
+                Card::FlameSpear
                     if pt.vitality <= (FLAME_SPEAR_DAMAGE - h).max(0)
                         && (a.attack >= 4
                             || gs.players[opp].vitality
@@ -750,7 +744,7 @@ pub fn heuristic_combat_play(
                 else {
                     continue;
                 };
-                if p.hand[hand_idx].name() != "Mana Slice" {
+                if p.hand[hand_idx].id != Card::ManaSlice {
                     continue;
                 }
                 let Some(a) = attackers
@@ -763,7 +757,7 @@ pub fn heuristic_combat_play(
                     continue;
                 };
                 let atk_pt = &gs.players[side].board[j];
-                if atk_pt.name() == "Chained Dragon" {
+                if atk_pt.id == Card::ChainedDragon {
                     continue;
                 }
                 let Some(buid) = a.blocker_uid else { continue };
@@ -799,14 +793,14 @@ pub fn heuristic_combat_play(
             else {
                 continue;
             };
-            if p.hand[hand_idx].name() != "Mana Slice" {
+            if p.hand[hand_idx].id != Card::ManaSlice {
                 continue;
             }
             if let Some(a) = attackers.iter().find(|a| !a.is_hero && a.uid == target_uid) {
                 if a.vitality <= slice_dmg {
                     if let Some((side, j)) = gs.find_patron(target_uid) {
                         let pt = &gs.players[side].board[j];
-                        if pt.name() != "Chained Dragon" {
+                        if pt.id != Card::ChainedDragon {
                             let th = patron_threat(gs, pt);
                             if best_slice.is_none_or(|(_, bth)| th > bth) {
                                 best_slice = Some((i, th));
@@ -836,16 +830,16 @@ pub fn heuristic_combat_play(
 
     // Check Prismatic Crystal if +1 colored mana unlocks Alpha/Omega/Beta/Mana Shield.
     if let Some(pc_i) = actions.iter().position(|a| {
-        matches!(*a, Action::PlayCard { hand_idx, .. } if p.hand[hand_idx].name() == "Prismatic Crystal")
+        matches!(*a, Action::PlayCard { hand_idx, .. } if p.hand[hand_idx].id == Card::PrismaticCrystal)
     }) {
         let avail_col = p.available_colored_mana();
         let avail_tot = p.available_total_mana();
         let unlocks_def = p.hand.iter().any(|c| {
             let (col, gray) = gs.card_cost(pidx, c.id);
             let need = col + gray;
-            let want = match c.name() {
-                "Alpha Defender" => incoming >= p.vitality - 8,
-                "Omega Defender" | "Beta Defender" | "Mana Shield" => true,
+            let want = match c.id {
+                Card::AlphaDefender => incoming >= p.vitality - 8,
+                Card::OmegaDefender | Card::BetaDefender | Card::ManaShield => true,
                 _ => false,
             };
             want && !gs.can_pay(pidx, col, gray) && avail_col + 1 >= col && avail_tot + 1 >= need
@@ -871,7 +865,7 @@ pub fn heuristic_combat_play(
                 else {
                     return None;
                 };
-                if p.hand.get(*hand_idx)?.name() != "Alpha Defender" {
+                if p.hand.get(*hand_idx)?.id != Card::AlphaDefender {
                     return None;
                 }
                 let key = match exile {
@@ -880,9 +874,9 @@ pub fn heuristic_combat_play(
                         (2, (card_keep_value(gs, pidx, c) * 100.0) as i32)
                     }
                     ExileCost::Board(uid) => match p.board.iter().find(|pt| pt.uid == *uid) {
-                        Some(pt) => match pt.name() {
-                            "Mana Shield Token" => (0, 0),
-                            "Scholar of Arcadia" | "Clairvoyant Mage" => {
+                        Some(pt) => match pt.id {
+                            Card::ManaShieldToken => (0, 0),
+                            Card::ScholarOfArcadia | Card::ClairvoyantMage => {
                                 (1, pt.current_attack(gs) * 2 + pt.vitality)
                             }
                             _ => (3, pt.current_attack(gs) * 2 + pt.vitality),
@@ -900,9 +894,9 @@ pub fn heuristic_combat_play(
     }
 
     // 2. Mana Shield > Beta Defender > Omega Defender.
-    for preferred in ["Mana Shield", "Beta Defender", "Omega Defender"] {
+    for preferred in [Card::ManaShield, Card::BetaDefender, Card::OmegaDefender] {
         if let Some(i) = actions.iter().position(|a| {
-            matches!(*a, Action::PlayCard { hand_idx, .. } if p.hand[hand_idx].name() == preferred)
+            matches!(*a, Action::PlayCard { hand_idx, .. } if p.hand[hand_idx].id == preferred)
         }) {
             return i;
         }
@@ -917,7 +911,7 @@ fn best_banish_target(gs: &GameState, pidx: usize, min_score: f32) -> Option<(u3
     let mut best: Option<(u32, usize, u8, f32)> = None;
 
     if let Some(w) = p_opp.weapon.as_ref() {
-        let w_sc = if w.name() == "Kingslayer" { 15.0 } else { 11.0 };
+        let w_sc = if w.id == Card::Kingslayer { 15.0 } else { 11.0 };
         if w_sc >= best_sc {
             best_sc = w_sc;
             best = Some((w.uid, opp, 3, w_sc));
@@ -934,7 +928,7 @@ fn best_banish_target(gs: &GameState, pidx: usize, min_score: f32) -> Option<(u3
         }
     }
     for n in &p_opp.nodes {
-        let n_sc = if matches!(n.name(), "The Godrays" | "Shifting Entropy") {
+        let n_sc = if matches!(n.id, Card::TheGodrays | Card::ShiftingEntropy) {
             8.5
         } else {
             5.0
@@ -966,13 +960,13 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
     let opp_top = pidx != gs.active_player && top.controller == opp;
 
     // 0. Prismatic Crystal to unlock Flash of Knowledge or Banish on opponent's turn.
-    if let Some(pc_i) = p.hand.iter().position(|c| c.name() == "Prismatic Crystal") {
+    if let Some(pc_i) = p.hand.iter().position(|c| c.id == Card::PrismaticCrystal) {
         if can_cast_in_response(gs, pidx, pc_i).is_some() {
             let avail_col = p.available_colored_mana();
             let avail_tot = p.available_total_mana();
             let mut need_pc = false;
             if can_fok_window {
-                if let Some(fok_c) = p.hand.iter().find(|c| c.name() == "Flash of Knowledge") {
+                if let Some(fok_c) = p.hand.iter().find(|c| c.id == Card::FlashOfKnowledge) {
                     if legal_cast_speed(gs, pidx, fok_c.id).is_some() {
                         if let Some((col, gray)) = hand_cast_cost(gs, pidx, fok_c.id, 0) {
                             if !gs.can_pay(pidx, col, gray)
@@ -986,7 +980,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
                 }
             }
             if !need_pc && opp_top {
-                if let Some(ban_c) = p.hand.iter().find(|c| c.name() == "Banish") {
+                if let Some(ban_c) = p.hand.iter().find(|c| c.id == Card::Banish) {
                     if legal_cast_speed(gs, pidx, ban_c.id).is_some() {
                         if let Some((col, gray)) = hand_cast_cost(gs, pidx, ban_c.id, 0) {
                             if !gs.can_pay(pidx, col, gray)
@@ -1008,7 +1002,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
 
     // 1. Flash of Knowledge interrupt, reserving mana if combat lethal threatens.
     if can_fok_window {
-        if let Some(fok_i) = p.hand.iter().position(|c| c.name() == "Flash of Knowledge") {
+        if let Some(fok_i) = p.hand.iter().position(|c| c.id == Card::FlashOfKnowledge) {
             if let Some((fok_col, _)) = can_cast_in_response(gs, pidx, fok_i) {
                 let mut reserve = 0;
                 let opp_board_atk: i32 = p_opp
@@ -1018,13 +1012,13 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
                     .map(|pt| pt.current_attack(gs))
                     .sum();
                 if opp_board_atk >= p.vitality - 6 {
-                    if p.hand.iter().any(|c| c.name() == "Alpha Defender")
+                    if p.hand.iter().any(|c| c.id == Card::AlphaDefender)
                         && p.untapped_sources() >= 6
                     {
                         reserve = 6;
-                    } else if p.hand.iter().any(|c| c.name() == "Mana Shield") {
+                    } else if p.hand.iter().any(|c| c.id == Card::ManaShield) {
                         reserve = (p.sources_total - 6).max(1);
-                    } else if p.hand.iter().any(|c| c.name() == "Beta Defender") {
+                    } else if p.hand.iter().any(|c| c.id == Card::BetaDefender) {
                         reserve = 2;
                     }
                 }
@@ -1040,7 +1034,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
     }
 
     // 2. Banish high-value target on opponent's turn.
-    if let Some(ban_i) = p.hand.iter().position(|c| c.name() == "Banish") {
+    if let Some(ban_i) = p.hand.iter().position(|c| c.id == Card::Banish) {
         if can_cast_in_response(gs, pidx, ban_i).is_some() {
             if let Some((uid, tp, kind, _)) = best_banish_target(gs, pidx, 9.5) {
                 return Some(Action::play_at(ban_i, uid, tp as i32, kind, 0));
@@ -1049,7 +1043,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
     }
 
     // 3. Fast removal / burn on opponent's turn: Decapitate, Flame Spear (v1), Time Passage, Mana Slice.
-    if let Some(dec_i) = p.hand.iter().position(|c| c.name() == "Decapitate") {
+    if let Some(dec_i) = p.hand.iter().position(|c| c.id == Card::Decapitate) {
         if can_cast_in_response(gs, pidx, dec_i).is_some() {
             if let Some(pt) = p_opp
                 .board
@@ -1071,11 +1065,11 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
         }
     }
 
-    if let Some(fs_i) = p.hand.iter().position(|c| c.name() == "Flame Spear") {
+    if let Some(fs_i) = p.hand.iter().position(|c| c.id == Card::FlameSpear) {
         if can_cast_in_response(gs, pidx, fs_i).is_some() {
             let eff = (FLAME_SPEAR_DAMAGE - h).max(0);
             if let Some(my_cd) = p.board.iter().find(|pt| {
-                pt.name() == "Chained Dragon"
+                pt.id == Card::ChainedDragon
                     && pt.can_be_targeted_by_spell(false)
                     && pt.vitality > eff
             }) {
@@ -1089,7 +1083,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
             let best_tgt = p_opp
                 .board
                 .iter()
-                .filter(|pt| pt.can_be_targeted_by_spell(false) && pt.name() != "Chained Dragon")
+                .filter(|pt| pt.can_be_targeted_by_spell(false) && pt.id != Card::ChainedDragon)
                 .filter_map(|pt| {
                     let needed = pt.vitality + h;
                     let cleave = (FLAME_SPEAR_DAMAGE - needed).max(0);
@@ -1112,7 +1106,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
         }
     }
 
-    if let Some(tp_i) = p.hand.iter().position(|c| c.name() == "Time Passage") {
+    if let Some(tp_i) = p.hand.iter().position(|c| c.id == Card::TimePassage) {
         if can_cast_in_response(gs, pidx, tp_i).is_some()
             && (p.main_deck.len() as i32) >= gs.flags.time_passage_min_deck
         {
@@ -1135,7 +1129,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
         }
     }
 
-    if let Some(msl_i) = p.hand.iter().position(|c| c.name() == "Mana Slice") {
+    if let Some(msl_i) = p.hand.iter().position(|c| c.id == Card::ManaSlice) {
         if can_cast_in_response(gs, pidx, msl_i).is_some() {
             let dmg = (2 - h).max(0);
             if let Some(pt) = p_opp
@@ -1143,7 +1137,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
                 .iter()
                 .filter(|pt| {
                     pt.can_be_targeted_by_spell(false)
-                        && pt.name() != "Chained Dragon"
+                        && pt.id != Card::ChainedDragon
                         && pt.vitality <= dmg
                         && patron_threat(gs, pt) >= 4.0
                 })
@@ -1179,30 +1173,30 @@ fn hold_mana_budget(gs: &GameState, pidx: usize) -> i32 {
         } else {
             (4, 2)
         };
-        if p.hand.iter().any(|c| c.name() == "Flash of Knowledge")
+        if p.hand.iter().any(|c| c.id == Card::FlashOfKnowledge)
             && p.sources_total >= fok_min_src
             && p.hand.len() <= 7
         {
             hold = hold.max(fok_hold);
         }
-        if p.hand.iter().any(|c| c.name() == "Mana Slice")
+        if p.hand.iter().any(|c| c.id == Card::ManaSlice)
             && (opp_has_board || p_opp.color == Faction::Legion)
         {
             hold = hold.max(1);
         }
         if opp_has_board || p_opp.sources_total >= 3 {
-            if p.hand.iter().any(|c| c.name() == "Mana Shield") {
+            if p.hand.iter().any(|c| c.id == Card::ManaShield) {
                 hold = hold.max((p.sources_total - 6).max(1));
             }
-            if p.hand.iter().any(|c| c.name() == "Beta Defender") {
+            if p.hand.iter().any(|c| c.id == Card::BetaDefender) {
                 hold = hold.max(2);
             }
-            if p.hand.iter().any(|c| c.name() == "Banish")
+            if p.hand.iter().any(|c| c.id == Card::Banish)
                 && best_banish_target(gs, pidx, 7.5).is_some()
             {
                 hold = hold.max(5);
             }
-            if p.hand.iter().any(|c| c.name() == "Alpha Defender")
+            if p.hand.iter().any(|c| c.id == Card::AlphaDefender)
                 && p.sources_total >= 6
                 && (!p.board.is_empty() || p.hand.len() > 1)
             {
@@ -1221,7 +1215,7 @@ fn hold_mana_budget(gs: &GameState, pidx: usize) -> i32 {
         return hold;
     }
 
-    if p.color == Faction::Ankhena && p.hand.iter().any(|c| c.name() == "Sand Monster") {
+    if p.color == Faction::Ankhena && p.hand.iter().any(|c| c.id == Card::SandMonster) {
         if p_opp.color == Faction::Arcadia && p.sources_total >= 6 && !p.board.is_empty() {
             return 2;
         }
@@ -1242,15 +1236,19 @@ fn should_tap_mana_dork(gs: &GameState, pidx: usize, is_colored: bool) -> bool {
     let cur_col = p.available_colored_mana() + i32::from(is_colored);
     for c in &p.hand {
         if matches!(
-            c.name(),
-            "Death Ward" | "Shackling Chains" | "Decapitate" | "Scorn" | "Flurry"
+            c.id,
+            Card::DeathWard
+                | Card::ShacklingChains
+                | Card::Decapitate
+                | Card::Scorn
+                | Card::Flurry
         ) {
             continue;
         }
         let (col, gray) = gs.card_cost(pidx, c.id);
         let need = col + gray;
         if need == cur_tot + 1 && cur_col >= col {
-            if c.name() == "Drakespotter" && need <= 4 {
+            if c.id == Card::Drakespotter && need <= 4 {
                 continue;
             }
             return true;
@@ -1264,10 +1262,10 @@ fn should_use_prismatic_crystal(gs: &GameState, pidx: usize, hold_mana: i32) -> 
     let cur_tot = p.available_total_mana();
     let cur_col = p.available_colored_mana();
     for c in &p.hand {
-        if c.name() == "Prismatic Crystal" || legal_cast_speed(gs, pidx, c.id).is_none() {
+        if c.id == Card::PrismaticCrystal || legal_cast_speed(gs, pidx, c.id).is_none() {
             continue;
         }
-        if c.name() == "Greedy Goblin" {
+        if c.id == Card::GreedyGoblin {
             if let Some((col, gray)) = hand_cast_cost(gs, pidx, c.id, 2) {
                 let need = col + gray;
                 if !gs.can_pay(pidx, col, gray)
@@ -1287,19 +1285,19 @@ fn should_use_prismatic_crystal(gs: &GameState, pidx: usize, hold_mana: i32) -> 
         }
         if hold_mana > 0
             && !matches!(
-                c.name(),
-                "Meteor Shower"
-                    | "Lightning"
-                    | "Scholar of Arcadia"
-                    | "Clairvoyant Mage"
-                    | "Null Golem"
-                    | "Ancient Prophecy"
-                    | "The Godrays"
-                    | "Timeless Champion"
-                    | "Slumbering Dragon"
-                    | "Eclipse the Sun"
-                    | "Sand Spear"
-                    | "Destroyer of Timelines"
+                c.id,
+                Card::MeteorShower
+                    | Card::Lightning
+                    | Card::ScholarOfArcadia
+                    | Card::ClairvoyantMage
+                    | Card::NullGolem
+                    | Card::AncientProphecy
+                    | Card::TheGodrays
+                    | Card::TimelessChampion
+                    | Card::SlumberingDragon
+                    | Card::EclipseTheSun
+                    | Card::SandSpear
+                    | Card::DestroyerOfTimelines
             )
             && cur_tot + 1 - need < hold_mana
         {
@@ -2295,8 +2293,8 @@ impl<T: MainPhasePolicy> Policy for T {
     fn sand_monster(&self, gs: &GameState, pidx: usize, spell_id: CardId) -> bool {
         heuristic_sand_monster(gs, pidx, spell_id)
     }
-    fn cast_dispell(&self, gs: &GameState, pidx: usize, name: &str) -> bool {
-        heuristic_cast_dispell(gs, pidx, name)
+    fn cast_dispell(&self, gs: &GameState, pidx: usize, perm_id: CardId) -> bool {
+        heuristic_cast_dispell(gs, pidx, perm_id)
     }
     fn choose_combat_play(
         &self,

@@ -264,7 +264,7 @@ impl CardHooks for ThrivingTrades {
     ) {
         gs.draw_card(0);
         gs.draw_card(1);
-        let id = crate::registry::id_by_name("Thriving Trades").unwrap();
+        let id = Card::ThrivingTrades;
         let uid = gs.new_uid();
         gs.players[pidx].main_deck.push(CardInst {
             uid,
@@ -412,7 +412,7 @@ impl CardHooks for ManaShield {
         _a0: &dyn Policy,
         _a1: &dyn Policy,
     ) {
-        let id = crate::registry::id_by_name("Mana Shield Token").unwrap();
+        let id = Card::ManaShieldToken;
         for _ in 0..2 {
             gs.summon_patron(pidx, id);
         }
@@ -769,9 +769,7 @@ impl CardHooks for GalacticCollapse {
                 }
             }
         }
-        if let Some(id) = crate::registry::id_by_name("Cosmic Eradicator") {
-            gs.summon_patron(pidx, id);
-        }
+        gs.summon_patron(pidx, Card::CosmicEradicator);
     }
 }
 

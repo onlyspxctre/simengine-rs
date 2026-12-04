@@ -177,8 +177,8 @@ pub trait Policy {
         false
     }
 
-    /// Interrupt: opponent played a Node/Rune/Arena named `name`. Dispell it?
-    fn cast_dispell(&self, _gs: &crate::state::GameState, _pidx: usize, _name: &str) -> bool {
+    /// Interrupt: opponent played the Node/Rune/Arena `perm_id`. Dispell it?
+    fn cast_dispell(&self, _gs: &crate::state::GameState, _pidx: usize, _perm_id: CardId) -> bool {
         false
     }
 
@@ -306,7 +306,7 @@ impl Policy for &dyn Policy {
     fn discards(&self, gs: &crate::state::GameState, pidx: usize, n: usize) -> Vec<usize> { (**self).discards(gs, pidx, n) }
     fn choose_blocks(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[AttackerInfo]) -> Vec<Option<u32>> { (**self).choose_blocks(gs, pidx, attackers) }
     fn sand_monster(&self, gs: &crate::state::GameState, pidx: usize, spell_id: CardId) -> bool { (**self).sand_monster(gs, pidx, spell_id) }
-    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, name: &str) -> bool { (**self).cast_dispell(gs, pidx, name) }
+    fn cast_dispell(&self, gs: &crate::state::GameState, pidx: usize, perm_id: CardId) -> bool { (**self).cast_dispell(gs, pidx, perm_id) }
     fn choose_combat_play(&self, gs: &crate::state::GameState, pidx: usize, attackers: &[AttackerInfo], before_blockers: bool, actions: &[Action]) -> usize { (**self).choose_combat_play(gs, pidx, attackers, before_blockers, actions) }
     fn respond_to_stack(&self, gs: &crate::state::GameState, pidx: usize) -> Option<Action> { (**self).respond_to_stack(gs, pidx) }
     fn predict(&self, gs: &crate::state::GameState, pidx: usize, top: &[crate::state::CardInst], is_prophecy: bool) -> (Vec<usize>, Vec<usize>) { (**self).predict(gs, pidx, top, is_prophecy) }
