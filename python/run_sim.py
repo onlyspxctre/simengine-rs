@@ -5,8 +5,8 @@ round-robin for a preset under a chosen agent, printing a per-cell win-rate
 matrix (so individual matchups are easy to read) plus per-deck averages and the
 meta spread. Supports per-version faithful rules + card overrides.
 
-Agents: 0 heuristic, 1 linear, 2 flatmc, 3 fastflatmc, 4 fastflatmc-lin,
-        5 neural, 6 nnue, 7 fastflatmc-nnue, 8 fastflatmc-nnue-lin.
+Agent codes come from the Rust table (`sim_core.agent_names()`); run with
+--help to list them.
 
 Usage:
     python3 python/run_sim.py --version edge --agent 1 -n 1000
@@ -24,12 +24,7 @@ import time
 import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
-AGENT_NAMES = {
-    0: "Heuristic", 1: "Linear", 2: "FlatMC", 3: "FastFlatMC",
-    4: "FastFlatMC-lin", 5: "Neural", 6: "NNUE",
-    7: "FastFlatMC-NNUE", 8: "FastFlatMC-NNUE-lin", 9: "ISMCTS-NNUE",
-    10: "ISMCTS-CardNet",
-}
+AGENT_NAMES = sim_core.agent_names()  # code -> name, defined in src/lib.rs
 
 
 def wilson(w, n, z=1.96):
@@ -79,7 +74,8 @@ def run_matrix(version, agent, n, faithful=True, *, all_archetypes=False, deckli
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
-    ap.add_argument("--agent", type=int, default=1, choices=list(AGENT_NAMES))
+    ap.add_argument("--agent", type=int, default=1, choices=list(AGENT_NAMES),
+                    help=", ".join(f"{k} {v}" for k, v in AGENT_NAMES.items()))
     ap.add_argument("-n", "--games", type=int, default=1000, help="games per pairing")
     ap.add_argument("--all-archetypes", action="store_true", help="include all lists, even if the preset's default field was smaller")
     ap.add_argument("--optimized-from", type=Path, help="use the frozen optimized lists from a co-optimizer JSON report")

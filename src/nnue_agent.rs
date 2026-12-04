@@ -1,4 +1,4 @@
-//! NNUE-style sparse+dense evaluator policy (`NnuePolicy`, agent 8).
+//! NNUE-style sparse+dense evaluator policy (`NnuePolicy`, agent 6).
 //!
 //! Combines sparse `card × zone` embeddings (8 zone buckets × 68 cards = 544
 //! binary/count features) with the 21 dense game-state scalars into a tiny

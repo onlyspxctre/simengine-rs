@@ -10,9 +10,6 @@ use std::sync::Arc;
 use crate::action::Action;
 use crate::agents::{with_terminal_guard, MainPhasePolicy};
 use crate::engine::{new_game, play_game};
-use crate::fastflatmc_agent::FastFlatMcPolicy;
-use crate::linear_agent::LinearPolicy;
-use crate::agents::HeuristicPolicy;
 use crate::nn_obs::{
     encode_actions, encode_state, ActionObs, StateObs, MAX_BOARD, MAX_HAND, N_ACTION_FEATS,
     N_BOARD_FEATS, N_HAND_FEATS, N_SCALARS, STATE_TOKS_LEN,
@@ -479,15 +476,9 @@ pub fn collect_ppo_rollout(
                 }
             } else {
                 let p_nn = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7));
-                let opp = match opp_mode {
-                    1 => crate::AgentPolicy::Linear(LinearPolicy::default()),
-                    4 => crate::AgentPolicy::FastFlatMc(FastFlatMcPolicy {
-                        linear_rollout: true,
-                        seed: seed.wrapping_mul(13),
-                        ..Default::default()
-                    }),
-                    _ => crate::AgentPolicy::Heuristic(HeuristicPolicy),
-                };
+                // Opponents: 1 Linear, 4 FastFlatMC-lin; any other code plays Heuristic.
+                let opp_code = if matches!(opp_mode, 1 | 4) { opp_mode } else { 0 };
+                let opp = crate::AgentPolicy::from_code(opp_code, seed.wrapping_mul(13), &Default::default());
                 let w = if ppo_seat == 0 {
                     play_game(&mut gs, &p_nn, &opp)
                 } else {

@@ -12,13 +12,7 @@ use crate::engine::{new_game, play_game};
 use crate::registry::id_by_name;
 use crate::state::{CardOverride, Flags, GameState, OverrideMap};
 use crate::types::*;
-use crate::agents::HeuristicPolicy;
-use crate::fastflatmc_agent::FastFlatMcPolicy;
-use crate::flatmc_agent::FlatMcPolicy;
-use crate::ismcts_agent::IsmctsPolicy;
-use crate::linear_agent::LinearPolicy;
-use crate::nnue_agent::NnuePolicy;
-use crate::AgentPolicy;
+use crate::{AgentPolicy, AgentWeights};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -124,23 +118,6 @@ fn game_digest(gs: &GameState) -> u64 {
     h
 }
 
-/// Copy of `run_one`'s agent factory with default weights. Kept separate until
-/// the factory is shared, so the golden hashes pin the old mapping.
-fn agent(code: u8, seed: u64, seat: u8) -> AgentPolicy {
-    let seat_seed = seed.wrapping_mul(7).wrapping_add(seat as u64);
-    match code {
-        1 => AgentPolicy::Linear(LinearPolicy::default()),
-        2 => AgentPolicy::FlatMc(FlatMcPolicy { seed: seat_seed, ..Default::default() }),
-        3 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed: seat_seed, ..Default::default() }),
-        4 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed: seat_seed, ..Default::default() }),
-        6 => AgentPolicy::Nnue(NnuePolicy::default()),
-        7 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { nnue_rollout: true, seed: seat_seed, ..Default::default() }),
-        8 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, nnue_shortlist: true, seed: seat_seed, ..Default::default() }),
-        9 => AgentPolicy::Ismcts(IsmctsPolicy::with_seed(seat_seed)),
-        _ => AgentPolicy::Heuristic(HeuristicPolicy),
-    }
-}
-
 /// Hash `n` games per ordered pairing (mirrors included), seats split by seed parity.
 fn round_robin(decks: &[(List, Faction); 4], overrides: &Arc<OverrideMap>, code: u8, n: u64) -> u64 {
     let decks: Vec<_> = decks.iter().map(|&(l, f)| (deck(l), f)).collect();
@@ -154,7 +131,9 @@ fn round_robin(decks: &[(List, Faction); 4], overrides: &Arc<OverrideMap>, code:
             let (a, b) = if s % 2 == 1 { (j, i) } else { (i, j) };
             let mut gs = new_game(&decks[a].0, decks[a].1, &decks[b].0, decks[b].1, Flags::default(), seed);
             gs.overrides = Arc::clone(overrides);
-            play_game(&mut gs, &agent(code, seed, 0), &agent(code, seed, 1));
+            let seat_seed = |seat: u64| seed.wrapping_mul(7).wrapping_add(seat);
+            let w = AgentWeights::default();
+            play_game(&mut gs, &AgentPolicy::from_code(code, seat_seed(0), &w), &AgentPolicy::from_code(code, seat_seed(1), &w));
             game_digest(&gs)
         })
         .collect();
