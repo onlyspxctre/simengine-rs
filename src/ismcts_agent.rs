@@ -16,7 +16,7 @@ use crate::agents::{
 };
 use crate::engine::{apply_action_eval, legal_actions_into, step_tree_action};
 use crate::fastflatmc_agent::{determinize_world, sigmoid};
-use crate::linear_agent::{heuristic_prior, is_dominated_play};
+use crate::linear_agent::{is_dominated_play, tactical_score_with};
 use crate::neural_agent::NeuralWeights;
 use crate::nn_obs::{encode_actions, encode_state};
 use crate::nnue_agent::{nnue_eval, nnue_value, NnueRef};
@@ -168,7 +168,8 @@ fn evaluate_leaf_root(model: &IsmctsModel, gs: &GameState, root_pidx: usize) -> 
     }
 }
 
-/// Compute unnormalized policy-prior logit for `(gs, pidx, act)` under NNUE.
+/// Compute unnormalized policy-prior logit for `(gs, pidx, act)` under NNUE,
+/// including 2-ply mana-setup lookahead for Crystal / mana dork activations.
 fn nnue_action_logit(
     weights: &NnueWeights,
     gs: &GameState,
@@ -192,11 +193,15 @@ fn nnue_action_logit(
         Some(w) if w == pidx => 30.0,
         Some(_) => -30.0,
         None => {
-            let s = nnue_eval(weights, sim, pidx);
             if is_dominated_play(gs, pidx, act) {
-                s - 6.0
+                nnue_eval(weights, sim, pidx) - 6.0
             } else {
-                s + heuristic_prior(gs, pidx, act)
+                let v = tactical_score_with(&|s, p| nnue_eval(weights, s, p), gs, pidx, act, sim);
+                if v.is_infinite() {
+                    if v.is_sign_positive() { 30.0 } else { -30.0 }
+                } else {
+                    v
+                }
             }
         }
     }
@@ -467,7 +472,12 @@ impl IsmctsPolicy {
         nodes.push(Node { edges: root_edges });
 
         let mut rng = Rng::new(self.next_seed(gs, root_pidx));
-        let mut world_gs = gs.clone();
+        let mut worlds_gs: Vec<GameState> = Vec::with_capacity(n_worlds);
+        for _ in 0..n_worlds {
+            let mut w = gs.clone();
+            determinize_world(&mut w, root_pidx, &mut rng);
+            worlds_gs.push(w);
+        }
         let mut sim_gs = gs.clone();
         let mut actions_buf = Vec::with_capacity(24);
         let mut missing_acts = Vec::with_capacity(24);
@@ -476,12 +486,11 @@ impl IsmctsPolicy {
         let mut priors_buf = Vec::with_capacity(24);
         let mut path: Vec<(usize, usize)> = Vec::with_capacity(self.max_depth as usize + 1);
 
-        for _ in 0..n_worlds {
-            world_gs.copy_from(gs);
-            determinize_world(&mut world_gs, root_pidx, &mut rng);
-
-            for _ in 0..n_sims {
-                sim_gs.copy_from(&world_gs);
+        // Interleave simulation rounds across all determinized worlds so root and
+        // internal nodes get paired CRN comparisons instead of world-order lock-in.
+        for _ in 0..n_sims {
+            for world_gs in &worlds_gs {
+                sim_gs.copy_from(world_gs);
                 path.clear();
                 let mut node_idx = 0usize;
                 let mut leaf_val = 0.5f32;
