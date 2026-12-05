@@ -10,7 +10,6 @@ pub mod engine;
 pub mod agents;
 pub mod weights;
 pub mod linear_agent;
-pub mod flatmc_agent;
 pub mod fastflatmc_agent;
 pub mod nn_obs;
 pub mod neural_agent;
@@ -24,7 +23,6 @@ mod golden;
 
 use crate::agents::HeuristicPolicy;
 use crate::linear_agent::LinearPolicy;
-use crate::flatmc_agent::FlatMcPolicy;
 use crate::fastflatmc_agent::FastFlatMcPolicy;
 use crate::engine::{new_game, play_game};
 use crate::state::Flags;
@@ -233,29 +231,79 @@ fn overrides_from_dict(
 pub(crate) enum AgentPolicy {
     Heuristic(HeuristicPolicy),
     Linear(LinearPolicy),
-    FlatMc(FlatMcPolicy),
     FastFlatMc(FastFlatMcPolicy),
     Neural(crate::neural_agent::NeuralPolicy),
     Nnue(crate::nnue_agent::NnuePolicy),
     Ismcts(crate::ismcts_agent::IsmctsPolicy),
 }
 
-/// Agent codes used across the Python boundary (`play_batch`, training
-/// collectors, `run_sim.py --agent`). This table is the single source of truth;
-/// Python reads it through `sim_core.agent_names()`.
-pub(crate) const AGENT_NAMES: [&str; 11] = [
-    "Heuristic",           // 0
-    "Linear",              // 1
-    "FlatMC",              // 2
-    "FastFlatMC",          // 3
-    "FastFlatMC-lin",      // 4
-    "Neural",              // 5  falls back to Heuristic without neural weights
-    "NNUE",                // 6
-    "FastFlatMC-NNUE",     // 7
-    "FastFlatMC-NNUE-lin", // 8
-    "ISMCTS-NNUE",         // 9
-    "ISMCTS-CardNet",      // 10 falls back to Heuristic without neural weights
-];
+/// Every agent the engine can build. The discriminant is the integer code
+/// used across the Python boundary (`play_batch`, training collectors,
+/// `run_sim.py --agent`). Python never hardcodes these numbers: it looks them
+/// up by name through `sim_core.agent_codes()`, so renumbering here is safe.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Agent {
+    Heuristic = 0,
+    Linear = 1,
+    FastFlatMc = 2,
+    FastFlatMcLin = 3,
+    /// Falls back to Heuristic when no neural weights are passed.
+    Neural = 4,
+    Nnue = 5,
+    FastFlatMcNnue = 6,
+    FastFlatMcNnueLin = 7,
+    IsmctsNnue = 8,
+    /// Falls back to Heuristic when no neural weights are passed.
+    IsmctsCardNet = 9,
+}
+
+impl Agent {
+    /// In code order, so `ALL[code]` is the agent with that code.
+    pub(crate) const ALL: [Agent; 10] = [
+        Agent::Heuristic,
+        Agent::Linear,
+        Agent::FastFlatMc,
+        Agent::FastFlatMcLin,
+        Agent::Neural,
+        Agent::Nnue,
+        Agent::FastFlatMcNnue,
+        Agent::FastFlatMcNnueLin,
+        Agent::IsmctsNnue,
+        Agent::IsmctsCardNet,
+    ];
+
+    pub(crate) fn from_code(code: u8) -> Option<Agent> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    /// Display name; also the stable key Python uses to look up codes.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Agent::Heuristic => "Heuristic",
+            Agent::Linear => "Linear",
+            Agent::FastFlatMc => "FastFlatMC",
+            Agent::FastFlatMcLin => "FastFlatMC-lin",
+            Agent::Neural => "Neural",
+            Agent::Nnue => "NNUE",
+            Agent::FastFlatMcNnue => "FastFlatMC-NNUE",
+            Agent::FastFlatMcNnueLin => "FastFlatMC-NNUE-lin",
+            Agent::IsmctsNnue => "ISMCTS-NNUE",
+            Agent::IsmctsCardNet => "ISMCTS-CardNet",
+        }
+    }
+}
+
+/// Convert a Python-side agent code, rejecting codes outside the table instead
+/// of silently playing Heuristic.
+fn agent_arg(code: u8) -> PyResult<Agent> {
+    Agent::from_code(code).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "unknown agent code {code}; valid codes: {:?}",
+            Agent::ALL.iter().map(|a| (*a as u8, a.name())).collect::<Vec<_>>()
+        ))
+    })
+}
 
 /// Optional runtime weights; `None` uses each agent's compiled-in defaults.
 #[derive(Clone, Copy, Default)]
@@ -266,51 +314,51 @@ pub(crate) struct AgentWeights<'a> {
 }
 
 impl AgentPolicy {
-    /// Build the agent for `code` (see [`AGENT_NAMES`]). Unknown codes give
-    /// Heuristic. `seed` seeds search agents; callers choose their own
+    /// Build `agent`. `seed` seeds search agents; callers choose their own
     /// per-seat seed scheme, which existing results depend on.
-    pub(crate) fn from_code(code: u8, seed: u64, w: &AgentWeights) -> AgentPolicy {
+    pub(crate) fn new(agent: Agent, seed: u64, w: &AgentWeights) -> AgentPolicy {
         use crate::ismcts_agent::IsmctsPolicy;
         use crate::nnue_agent::NnuePolicy;
         use std::sync::Arc;
-        match code {
-            1 => AgentPolicy::Linear(match w.linear {
+        match agent {
+            Agent::Heuristic => AgentPolicy::Heuristic(HeuristicPolicy),
+            Agent::Linear => AgentPolicy::Linear(match w.linear {
                 Some(weights) => LinearPolicy { weights },
                 None => LinearPolicy::default(),
             }),
-            2 => AgentPolicy::FlatMc(FlatMcPolicy { seed, ..Default::default() }),
-            3 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed, ..Default::default() }),
-            4 => AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed, ..Default::default() }),
-            5 => match w.neural {
+            Agent::FastFlatMc => AgentPolicy::FastFlatMc(FastFlatMcPolicy { seed, ..Default::default() }),
+            Agent::FastFlatMcLin => {
+                AgentPolicy::FastFlatMc(FastFlatMcPolicy { linear_rollout: true, seed, ..Default::default() })
+            }
+            Agent::Neural => match w.neural {
                 Some(nn) => AgentPolicy::Neural(crate::neural_agent::NeuralPolicy { weights: Arc::clone(nn) }),
                 None => AgentPolicy::Heuristic(HeuristicPolicy),
             },
-            6 => AgentPolicy::Nnue(match w.nnue {
+            Agent::Nnue => AgentPolicy::Nnue(match w.nnue {
                 Some(nnue) => NnuePolicy::from_arc(Arc::clone(nnue)),
                 None => NnuePolicy::default(),
             }),
-            7 => AgentPolicy::FastFlatMc(FastFlatMcPolicy {
+            Agent::FastFlatMcNnue => AgentPolicy::FastFlatMc(FastFlatMcPolicy {
                 nnue_rollout: true,
                 nnue_weights: w.nnue.map(Arc::clone),
                 seed,
                 ..Default::default()
             }),
-            8 => AgentPolicy::FastFlatMc(FastFlatMcPolicy {
+            Agent::FastFlatMcNnueLin => AgentPolicy::FastFlatMc(FastFlatMcPolicy {
                 linear_rollout: true,
                 nnue_shortlist: true,
                 nnue_weights: w.nnue.map(Arc::clone),
                 seed,
                 ..Default::default()
             }),
-            9 => AgentPolicy::Ismcts(match w.nnue {
+            Agent::IsmctsNnue => AgentPolicy::Ismcts(match w.nnue {
                 Some(nnue) => IsmctsPolicy::with_nnue(Arc::clone(nnue), seed),
                 None => IsmctsPolicy::with_seed(seed),
             }),
-            10 => match w.neural {
+            Agent::IsmctsCardNet => match w.neural {
                 Some(nn) => AgentPolicy::Ismcts(IsmctsPolicy::with_cardnet(Arc::clone(nn), seed)),
                 None => AgentPolicy::Heuristic(HeuristicPolicy),
             },
-            _ => AgentPolicy::Heuristic(HeuristicPolicy),
         }
     }
 }
@@ -320,7 +368,6 @@ macro_rules! delegate_policy {
         match $self {
             AgentPolicy::Heuristic(p) => p.$method($($arg),*),
             AgentPolicy::Linear(p) => p.$method($($arg),*),
-            AgentPolicy::FlatMc(p) => p.$method($($arg),*),
             AgentPolicy::FastFlatMc(p) => p.$method($($arg),*),
             AgentPolicy::Neural(p) => p.$method($($arg),*),
             AgentPolicy::Nnue(p) => p.$method($($arg),*),
@@ -352,10 +399,10 @@ impl crate::action::Policy for AgentPolicy {
 fn run_one(
     deck0: &[(CardId, i32)],
     color0: Faction,
-    agent0: u8,
+    agent0: Agent,
     deck1: &[(CardId, i32)],
     color1: Faction,
-    agent1: u8,
+    agent1: Agent,
     flags: Flags,
     overrides: &crate::state::OverrideMap,
     lin_w: Option<[f32; 21]>,
@@ -367,8 +414,8 @@ fn run_one(
     gs.overrides = overrides.clone().into();
     let seat_seed = |seat: u64| seed.wrapping_mul(7).wrapping_add(seat);
     let weights = AgentWeights { linear: lin_w, neural: nn_w, nnue: nnue_w };
-    let p0 = AgentPolicy::from_code(agent0, seat_seed(0), &weights);
-    let p1 = AgentPolicy::from_code(agent1, seat_seed(1), &weights);
+    let p0 = AgentPolicy::new(agent0, seat_seed(0), &weights);
+    let p1 = AgentPolicy::new(agent1, seat_seed(1), &weights);
     play_game(&mut gs, &p0, &p1)
 }
 
@@ -393,6 +440,7 @@ fn play_batch(
     neural_weights: Option<Vec<f32>>,
     nnue_weights: Option<Vec<f32>>,
 ) -> PyResult<Vec<usize>> {
+    let (agent0, agent1) = (agent_arg(agent0)?, agent_arg(agent1)?);
     let d0 = parse_deck(deck0)?;
     let d1 = parse_deck(deck1)?;
     let c0 = parse_color(color0);
@@ -529,8 +577,11 @@ fn nn_vocab_size() -> usize {
     crate::nn_obs::card_vocab_size()
 }
 
+/// `collect_ppo_rollout` opponent value meaning "PPO plays both seats".
+const PPO_SELF_PLAY: u8 = 99;
+
 #[pyfunction]
-#[pyo3(signature = (weights_bytes, decks, n_games, opp_mode=99, base_seed=1, gamma=0.99, gae_lam=0.95, flags=None, overrides=None))]
+#[pyo3(signature = (weights_bytes, decks, n_games, opp_mode=PPO_SELF_PLAY, base_seed=1, gamma=0.99, gae_lam=0.95, flags=None, overrides=None))]
 #[allow(clippy::too_many_arguments)]
 fn collect_ppo_rollout<'py>(
     py: Python<'py>,
@@ -563,11 +614,13 @@ fn collect_ppo_rollout<'py>(
             color: parse_color(&c),
         });
     }
+    // `opp_mode` is an agent code, or PPO_SELF_PLAY for PPO-vs-PPO.
+    let opp = if opp_mode == PPO_SELF_PLAY { None } else { Some(agent_arg(opp_mode)?) };
     let fl = flags_from_dict(flags);
     let ovr = overrides_from_dict(overrides)?;
     let b = py.detach(|| {
         crate::neural_agent::collect_ppo_rollout(
-            weights, &specs, fl, &ovr, n_games, opp_mode, base_seed, gamma, gae_lam,
+            weights, &specs, fl, &ovr, n_games, opp, base_seed, gamma, gae_lam,
         )
     });
 
@@ -917,7 +970,7 @@ impl crate::action::Policy for IsmctsSelfPlayCollector {
 }
 
 #[pyfunction]
-#[pyo3(signature = (nnue_weights, decks, n_games, opp_mode=9, worlds=12, sims_per_world=12, temp_turns=6, base_seed=1, flags=None, overrides=None))]
+#[pyo3(signature = (nnue_weights, decks, n_games, opp_mode=Agent::IsmctsNnue as u8, worlds=12, sims_per_world=12, temp_turns=6, base_seed=1, flags=None, overrides=None))]
 #[allow(clippy::too_many_arguments)]
 fn collect_ismcts_selfplay<'py>(
     py: Python<'py>,
@@ -938,6 +991,8 @@ fn collect_ismcts_selfplay<'py>(
         let tup: (pyo3::Bound<'_, pyo3::types::PyDict>, String) = item.extract()?;
         specs.push((parse_deck(&tup.0)?, parse_color(&tup.1)));
     }
+    // `opp_mode` is an agent code: ISMCTS-NNUE means self-play on both seats.
+    let opp = agent_arg(opp_mode)?;
     let fl = flags_from_dict(flags);
     let ovr = overrides_from_dict(overrides)?;
     let nnue_arc: Option<std::sync::Arc<crate::nnue_weights::NnueWeights>> = match nnue_weights {
@@ -978,7 +1033,7 @@ fn collect_ismcts_selfplay<'py>(
                 let (d1, c1) = &specs[j];
                 let mut gs = new_game(d0, *c0, d1, *c1, fl, seed);
                 gs.overrides = ovr.clone().into();
-                if opp_mode == 9 {
+                if opp == Agent::IsmctsNnue {
                     let p0 = IsmctsSelfPlayCollector {
                         inner: mk_ismcts(seed.wrapping_mul(7)),
                         temp_turns,
@@ -1006,11 +1061,14 @@ fn collect_ismcts_selfplay<'py>(
                         rng: std::cell::RefCell::new(crate::state::Rng::new(seed.wrapping_mul(11).wrapping_add(3))),
                         records: std::cell::RefCell::new(Vec::new()),
                     };
-                    // Opponents: 1 Linear, 4 FastFlatMC-lin, 6 NNUE (current weights);
-                    // any other code plays Heuristic.
-                    let opp_code = if matches!(opp_mode, 1 | 4 | 6) { opp_mode } else { 0 };
+                    // Opponents: Linear, FastFlatMC-lin, NNUE (current weights);
+                    // any other agent plays Heuristic.
+                    let opp = match opp {
+                        Agent::Linear | Agent::FastFlatMcLin | Agent::Nnue => opp,
+                        _ => Agent::Heuristic,
+                    };
                     let weights = AgentWeights { nnue: nnue_arc.as_ref(), ..Default::default() };
-                    let opp = AgentPolicy::from_code(opp_code, seed.wrapping_mul(13), &weights);
+                    let opp = AgentPolicy::new(opp, seed.wrapping_mul(13), &weights);
                     let winner = if seat == 0 {
                         play_game(&mut gs, &col, &opp)
                     } else {
@@ -1086,10 +1144,11 @@ fn collect_ismcts_selfplay<'py>(
     Ok(d.unbind())
 }
 
-/// Agent code -> display name, from the Rust table.
+/// Agent name -> integer code, from `Agent`. Python looks codes up by name
+/// so the numbering can change without breaking scripts.
 #[pyfunction]
-fn agent_names() -> std::collections::BTreeMap<u8, &'static str> {
-    AGENT_NAMES.iter().enumerate().map(|(i, &n)| (i as u8, n)).collect()
+fn agent_codes() -> std::collections::BTreeMap<&'static str, u8> {
+    Agent::ALL.iter().map(|&a| (a.name(), a as u8)).collect()
 }
 
 #[pymodule]
@@ -1097,7 +1156,8 @@ fn sim_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_function(wrap_pyfunction!(dump_cards, m)?)?;
     m.add_function(wrap_pyfunction!(play_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(agent_names, m)?)?;
+    m.add_function(wrap_pyfunction!(agent_codes, m)?)?;
+    m.add("PPO_SELF_PLAY", PPO_SELF_PLAY)?;
     m.add_function(wrap_pyfunction!(collect_features, m)?)?;
     m.add_function(wrap_pyfunction!(collect_nnue_rankings, m)?)?;
     m.add_function(wrap_pyfunction!(collect_ismcts_selfplay, m)?)?;

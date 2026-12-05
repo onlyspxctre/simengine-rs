@@ -22,13 +22,17 @@ import time
 import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
-JUDGES = (1, 0)  # Linear (80%) and Heuristic (20%)
-JUDGE_WEIGHTS = {1: 0.8, 0: 0.2, "Linear": 0.8, "Heuristic": 0.2}
-FASTFLATMC_LIN = 4
+AGENT_CODES = sim_core.agent_codes()  # name -> code, defined by `Agent` in src/lib.rs
+AGENT_NAMES = {code: name for name, code in AGENT_CODES.items()}
+HEURISTIC, LINEAR, FASTFLATMC_LIN = (AGENT_CODES[n] for n in ("Heuristic", "Linear", "FastFlatMC-lin"))
+JUDGES = (LINEAR, HEURISTIC)  # Linear (80%) and Heuristic (20%)
+JUDGE_WEIGHTS = {LINEAR: 0.8, HEURISTIC: 0.2, "Linear": 0.8, "Heuristic": 0.2}
+# Per-agent seed sub-range. These are the agent codes from before the Agent
+# renumbering; keep them so a given --seed reproduces earlier coopt runs.
+SEED_SLOT = {HEURISTIC: 0, LINEAR: 1, FASTFLATMC_LIN: 4}
 MAX_FAST_HOLDOUT_GAMES = 500
 OUTLIER_PER_COPY_PP = 5.0
 NEUTRAL_AVG_OUTLIER_PP = 2.5
-AGENT_NAMES = sim_core.agent_names()  # code -> name, defined in src/lib.rs
 DECK_SIZE = 40
 MAX_COPIES = 3
 BLOCK = 1_000_000_000  # disjoint search stages and holdout seed ranges
@@ -96,7 +100,7 @@ class Referee:
             return n - self.wins(b, db, a, da, agent, n, base_seed, variant)
         # A pairing keeps the same seed-to-seat assignment even when a different
         # deck is under test. Variants and agents get separate subranges.
-        lo = base_seed + (i * len(self.index) + j) * 10_000_000 + variant * 1_000_000 + agent * 100_000
+        lo = base_seed + (i * len(self.index) + j) * 10_000_000 + variant * 1_000_000 + SEED_SLOT[agent] * 100_000
         half = n // 2
         r0 = self.count_seat0(a, da, b, db, agent, range(lo, lo + half))
         r1 = self.count_seat0(b, db, a, da, agent, range(lo + half, lo + n))

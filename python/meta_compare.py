@@ -9,7 +9,7 @@ play (suspected agent lean).
 
 Usage:
     python3 python/meta_compare.py --version v11
-    python3 python/meta_compare.py --version v1 --agents 0,1,6 -n 400
+    python3 python/meta_compare.py --version v1 --agents Heuristic,Linear,NNUE -n 400
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import argparse
 import time
 
 import sim_core
-from run_sim import AGENT_NAMES
+from run_sim import AGENT_CODES, AGENT_NAMES, agent_code
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
 
@@ -49,15 +49,17 @@ def avg_matrix(version, agent, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
-    ap.add_argument("--agents", default="0,1,4,6",
-                    help="comma-separated agent codes (default heuristic,linear,fastflatmc-lin,nnue)")
+    ap.add_argument("--agents", default="Heuristic,Linear,FastFlatMC-lin,NNUE",
+                    help="comma-separated agent names or codes")
     ap.add_argument("-n", "--games", type=int, default=600, help="games per pairing per agent")
     args = ap.parse_args()
 
-    agents = [int(x) for x in args.agents.split(",")]
+    agents = [agent_code(x.strip()) for x in args.agents.split(",")]
     # Lower game counts for expensive rollout agents.
+    rollout_agents = {AGENT_CODES[n] for n in AGENT_CODES if "MC" in n}  # FastFlatMC*, ISMCTS*
+
     def n_for(a):
-        if a in (2, 4, 7, 8, 9, 10):
+        if a in rollout_agents:
             return min(args.games, 300)
         return args.games
 

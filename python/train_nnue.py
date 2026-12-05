@@ -33,6 +33,9 @@ from bootstrap_nnue import (
 )
 from sim_presets import CURRENT_VERSION, get_preset, overrides_for
 
+_A = sim_core.agent_codes()
+LINEAR, FFMC_LIN, NNUE, ISMCTS = _A["Linear"], _A["FastFlatMC-lin"], _A["NNUE"], _A["ISMCTS-NNUE"]
+
 
 def eval_vs(w_list: list[float], p_preset, ovr, agent_code: int, opp_code: int, n_per_pair: int = 20, seed_base: int = 70_000) -> float:
     """Evaluate `agent_code` (with dynamic `w_list`) vs `opp_code` across all ordered deck pairs."""
@@ -155,9 +158,9 @@ def main() -> None:
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     w_init = pack_nnue_f32(model).tolist()
-    base_nnue_lin = eval_vs(w_init, p, ovr, 6, 1, n_per_pair=50, seed_base=50_000)
-    base_is_lin = eval_vs(w_init, p, ovr, 9, 1, n_per_pair=50, seed_base=51_000)
-    base_is_ff = eval_vs(w_init, p, ovr, 9, 4, n_per_pair=args.eval_pair, seed_base=60_000)
+    base_nnue_lin = eval_vs(w_init, p, ovr, NNUE, LINEAR, n_per_pair=50, seed_base=50_000)
+    base_is_lin = eval_vs(w_init, p, ovr, ISMCTS, LINEAR, n_per_pair=50, seed_base=51_000)
+    base_is_ff = eval_vs(w_init, p, ovr, ISMCTS, FFMC_LIN, n_per_pair=args.eval_pair, seed_base=60_000)
     print(
         f"Baseline | NNUE vs Lin={base_nnue_lin*100:.2f}% | "
         f"ISMCTS vs Lin={base_is_lin*100:.2f}% | ISMCTS vs FFMC-lin={base_is_ff*100:.2f}%",
@@ -177,13 +180,13 @@ def main() -> None:
         n_sp = int(round(args.games * 0.8))
         n_anchor = max(0, args.games - n_sp)
         raw_sp = sim_core.collect_ismcts_selfplay(
-            cur_w, decks, n_sp, 9, args.worlds, args.sims, args.temp_turns,
+            cur_w, decks, n_sp, ISMCTS, args.worlds, args.sims, args.temp_turns,
             it * 100_000, p.rule_flags, ovr,
         )
         cur_parts = [unpack_selfplay(raw_sp)]
         if n_anchor > 0:
             raw_anc = sim_core.collect_ismcts_selfplay(
-                cur_w, decks, n_anchor, 4, args.worlds, args.sims, args.temp_turns,
+                cur_w, decks, n_anchor, FFMC_LIN, args.worlds, args.sims, args.temp_turns,
                 it * 100_000 + 50_000, p.rule_flags, ovr,
             )
             cur_parts.append(unpack_selfplay(raw_anc))
@@ -244,9 +247,9 @@ def main() -> None:
 
         t_tr = time.perf_counter() - t1
         new_w = pack_nnue_f32(model).tolist()
-        wr_nnue_lin = eval_vs(new_w, p, ovr, 6, 1, n_per_pair=50, seed_base=50_000)
-        wr_is_lin = eval_vs(new_w, p, ovr, 9, 1, n_per_pair=50, seed_base=51_000)
-        wr_is_ff = eval_vs(new_w, p, ovr, 9, 4, n_per_pair=args.eval_pair, seed_base=60_000)
+        wr_nnue_lin = eval_vs(new_w, p, ovr, NNUE, LINEAR, n_per_pair=50, seed_base=50_000)
+        wr_is_lin = eval_vs(new_w, p, ovr, ISMCTS, LINEAR, n_per_pair=50, seed_base=51_000)
+        wr_is_ff = eval_vs(new_w, p, ovr, ISMCTS, FFMC_LIN, n_per_pair=args.eval_pair, seed_base=60_000)
         combo = 0.7 * wr_is_ff + 0.3 * wr_is_lin
         tag = ""
         if combo >= best_score:

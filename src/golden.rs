@@ -12,7 +12,7 @@ use crate::engine::{new_game, play_game};
 use crate::registry::id_by_name;
 use crate::state::{CardOverride, Flags, GameState, OverrideMap};
 use crate::types::*;
-use crate::{AgentPolicy, AgentWeights};
+use crate::{Agent, AgentPolicy, AgentWeights};
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -119,7 +119,7 @@ fn game_digest(gs: &GameState) -> u64 {
 }
 
 /// Hash `n` games per ordered pairing (mirrors included), seats split by seed parity.
-fn round_robin(decks: &[(List, Faction); 4], overrides: &Arc<OverrideMap>, code: u8, n: u64) -> u64 {
+fn round_robin(decks: &[(List, Faction); 4], overrides: &Arc<OverrideMap>, agent: Agent, n: u64) -> u64 {
     let decks: Vec<_> = decks.iter().map(|&(l, f)| (deck(l), f)).collect();
     let games: Vec<(usize, usize, u64)> =
         (0..4).flat_map(|i| (0..4).flat_map(move |j| (0..n).map(move |s| (i, j, s)))).collect();
@@ -133,44 +133,51 @@ fn round_robin(decks: &[(List, Faction); 4], overrides: &Arc<OverrideMap>, code:
             gs.overrides = Arc::clone(overrides);
             let seat_seed = |seat: u64| seed.wrapping_mul(7).wrapping_add(seat);
             let w = AgentWeights::default();
-            play_game(&mut gs, &AgentPolicy::from_code(code, seat_seed(0), &w), &AgentPolicy::from_code(code, seat_seed(1), &w));
+            play_game(&mut gs, &AgentPolicy::new(agent, seat_seed(0), &w), &AgentPolicy::new(agent, seat_seed(1), &w));
             game_digest(&gs)
         })
         .collect();
     digests.into_iter().fold(0xCBF2_9CE4_8422_2325, fold)
 }
 
-/// (agent code, games per ordered pairing). Rollout agents get fewer games.
-const AGENTS: &[(u8, u64)] = &[(0, 64), (1, 64), (2, 2), (3, 4), (4, 4), (6, 64), (7, 2), (8, 2), (9, 2)];
+/// (agent, games per ordered pairing). Rollout agents get fewer games.
+const AGENTS: &[(Agent, u64)] = &[
+    (Agent::Heuristic, 64),
+    (Agent::Linear, 64),
+    (Agent::FastFlatMc, 4),
+    (Agent::FastFlatMcLin, 4),
+    (Agent::Nnue, 64),
+    (Agent::FastFlatMcNnue, 2),
+    (Agent::FastFlatMcNnueLin, 2),
+    (Agent::IsmctsNnue, 2),
+];
 
-const GOLDEN: &[(&str, u8, u64)] = &[
-    ("shipped", 0, 0x3C37D822ECF37B21),
-    ("shipped", 1, 0x3B0498E9D08635AD),
-    ("shipped", 2, 0x759AA66E88961F61),
-    ("shipped", 3, 0x56AAB70150DE5744),
-    ("shipped", 4, 0xF4593A4A4FEEC404),
-    ("shipped", 6, 0x9257E7B762B91A85),
-    ("shipped", 7, 0xB3A5F465C1EAE91F),
-    ("shipped", 8, 0x0058565ADCF092E4),
-    ("shipped", 9, 0x7293FA40EC967EC6),
-    ("optimized", 0, 0x9F5591FF3157FA6E),
-    ("optimized", 1, 0xCC11A9A019A5CE37),
-    ("optimized", 2, 0x3E94BAA957D7B193),
-    ("optimized", 3, 0x586A1A4B0C899326),
-    ("optimized", 4, 0xDBF8E6881FC0F46D),
-    ("optimized", 6, 0x0D0DF40530E84015),
-    ("optimized", 7, 0xB9FD8946A5E04D41),
-    ("optimized", 8, 0x2D79DC75FE1806CE),
-    ("optimized", 9, 0x6494A613DC0744A2),
-    ("shipped+v11ovr", 0, 0x48412B1794D2F760),
-    ("shipped+v11ovr", 1, 0xF6887E8EA8FAAAE6),
-    ("shipped+v11ovr", 2, 0x5D2392D2D844B04A),
-    ("shipped+v11ovr", 3, 0x255FD524C7AB054A),
-    ("shipped+v11ovr", 4, 0x51CC56326A4B7190),
-    ("shipped+v11ovr", 6, 0x2FBC719CF1DCDF2F),
-    ("shipped+v11ovr", 7, 0x3F3D2209023E670F),
-    ("shipped+v11ovr", 8, 0xB235B8740B0B7D8C),
-    ("shipped+v11ovr", 9, 0x6E2DDF2002E9E815),
+/// Keyed by agent *name*, so renumbering `Agent` cannot invalidate a row.
+const GOLDEN: &[(&str, &str, u64)] = &[
+    ("shipped", "Heuristic", 0x3C37D822ECF37B21),
+    ("shipped", "Linear", 0x3B0498E9D08635AD),
+    ("shipped", "FastFlatMC", 0x56AAB70150DE5744),
+    ("shipped", "FastFlatMC-lin", 0xF4593A4A4FEEC404),
+    ("shipped", "NNUE", 0x9257E7B762B91A85),
+    ("shipped", "FastFlatMC-NNUE", 0xB3A5F465C1EAE91F),
+    ("shipped", "FastFlatMC-NNUE-lin", 0x0058565ADCF092E4),
+    ("shipped", "ISMCTS-NNUE", 0x7293FA40EC967EC6),
+    ("optimized", "Heuristic", 0x9F5591FF3157FA6E),
+    ("optimized", "Linear", 0xCC11A9A019A5CE37),
+    ("optimized", "FastFlatMC", 0x586A1A4B0C899326),
+    ("optimized", "FastFlatMC-lin", 0xDBF8E6881FC0F46D),
+    ("optimized", "NNUE", 0x0D0DF40530E84015),
+    ("optimized", "FastFlatMC-NNUE", 0xB9FD8946A5E04D41),
+    ("optimized", "FastFlatMC-NNUE-lin", 0x2D79DC75FE1806CE),
+    ("optimized", "ISMCTS-NNUE", 0x6494A613DC0744A2),
+    ("shipped+v11ovr", "Heuristic", 0x48412B1794D2F760),
+    ("shipped+v11ovr", "Linear", 0xF6887E8EA8FAAAE6),
+    ("shipped+v11ovr", "FastFlatMC", 0x255FD524C7AB054A),
+    ("shipped+v11ovr", "FastFlatMC-lin", 0x51CC56326A4B7190),
+    ("shipped+v11ovr", "NNUE", 0x2FBC719CF1DCDF2F),
+    ("shipped+v11ovr", "FastFlatMC-NNUE", 0x3F3D2209023E670F),
+    ("shipped+v11ovr", "FastFlatMC-NNUE-lin", 0xB235B8740B0B7D8C),
+    ("shipped+v11ovr", "ISMCTS-NNUE", 0x6E2DDF2002E9E815),
 ];
 
 #[test]
@@ -186,13 +193,13 @@ fn golden() {
         for &(agent, n) in AGENTS {
             let got = round_robin(decks, ovr, agent, n);
             if print {
-                println!("    (\"{label}\", {agent}, 0x{got:016X}),");
+                println!("    (\"{label}\", \"{}\", 0x{got:016X}),", agent.name());
                 continue;
             }
-            match GOLDEN.iter().find(|g| g.0 == label && g.1 == agent) {
+            match GOLDEN.iter().find(|g| g.0 == label && g.1 == agent.name()) {
                 Some(&(_, _, want)) if want == got => {}
-                Some(&(_, _, want)) => failures.push(format!("{label} agent {agent}: want 0x{want:016X}, got 0x{got:016X}")),
-                None => failures.push(format!("{label} agent {agent}: no golden value (got 0x{got:016X})")),
+                Some(&(_, _, want)) => failures.push(format!("{label} {}: want 0x{want:016X}, got 0x{got:016X}", agent.name())),
+                None => failures.push(format!("{label} {}: no golden value (got 0x{got:016X})", agent.name())),
             }
         }
     }

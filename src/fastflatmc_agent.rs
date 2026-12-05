@@ -1,13 +1,9 @@
-//! FastFlatMC: FlatMC tuned to match the Python implementation closely.
+//! FastFlatMC: flat (depth-1) Monte Carlo search matching Python's FlatMCAgent.
 //!
-//! Differences from flatmc_agent::FlatMcPolicy that make it faster and more
-//! faithful to Python's FlatMCAgent:
-//!   - rollouts=12, top_k=3 (Python defaults), fewer playouts per decision.
-//!   - the candidate pool is the heuristic-SCORE-ORDERED top_k (via
-//!     agents::action_value), so rollouts are spent on genuinely good candidates
-//!     rather than an arbitrary subset. This both matches Python's
-//!     `candidates[:top_k]` on a score-sorted list AND avoids wasted playouts.
-//!   - the heuristic's top candidate is the baseline; override only by margin.
+//! For each decision: shortlist the top_k candidates by score, play each out
+//! in `rollouts` determinized worlds (opponent hand and both decks resampled),
+//! and keep the scorer's top choice unless another candidate beats it by
+//! `margin`. Defaults rollouts=12, top_k=3 match Python.
 //!
 //! The default agent rolls out to terminal. The Linear variant shortlists with
 //! Linear's tactical scorer (including mana setup), rolls out with Linear, and

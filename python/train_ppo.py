@@ -21,6 +21,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import sim_core
+
+_A = sim_core.agent_codes()
+HEURISTIC, LINEAR, NEURAL = _A["Heuristic"], _A["Linear"], _A["Neural"]
 from sim_presets import CURRENT_VERSION, get_preset, overrides_for
 
 STATE_TOKS_LEN = 53
@@ -129,10 +132,10 @@ def eval_rust_vs(w_list: list[float], p_preset, ovr, opp_code: int, n_games: int
     s0 = list(range(80_000, 80_000 + q))
     s1 = list(range(90_000, 90_000 + q))
     # Swap both seat AND deck so deck asymmetry cancels out cleanly
-    r0 = sim_core.play_batch(d0["cards"], d0["color"], 5, d1["cards"], d1["color"], opp_code, s0, p_preset.rule_flags, ovr, None, w_list)
-    r1 = sim_core.play_batch(d0["cards"], d0["color"], opp_code, d1["cards"], d1["color"], 5, s0, p_preset.rule_flags, ovr, None, w_list)
-    r2 = sim_core.play_batch(d1["cards"], d1["color"], 5, d0["cards"], d0["color"], opp_code, s1, p_preset.rule_flags, ovr, None, w_list)
-    r3 = sim_core.play_batch(d1["cards"], d1["color"], opp_code, d0["cards"], d0["color"], 5, s1, p_preset.rule_flags, ovr, None, w_list)
+    r0 = sim_core.play_batch(d0["cards"], d0["color"], NEURAL, d1["cards"], d1["color"], opp_code, s0, p_preset.rule_flags, ovr, None, w_list)
+    r1 = sim_core.play_batch(d0["cards"], d0["color"], opp_code, d1["cards"], d1["color"], NEURAL, s0, p_preset.rule_flags, ovr, None, w_list)
+    r2 = sim_core.play_batch(d1["cards"], d1["color"], NEURAL, d0["cards"], d0["color"], opp_code, s1, p_preset.rule_flags, ovr, None, w_list)
+    r3 = sim_core.play_batch(d1["cards"], d1["color"], opp_code, d0["cards"], d0["color"], NEURAL, s1, p_preset.rule_flags, ovr, None, w_list)
     wins = r0.count(0) + r1.count(1) + r2.count(0) + r3.count(1)
     tot = len(r0) + len(r1) + len(r2) + len(r3)
     return wins / max(1, tot)
@@ -189,7 +192,8 @@ def main():
     ap.add_argument("--ent-min", type=float, default=0.003)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--gae-lam", type=float, default=0.95)
-    ap.add_argument("--opp-mode", type=int, default=99)
+    ap.add_argument("--opp-mode", type=int, default=sim_core.PPO_SELF_PLAY,
+                    help=f"opponent agent code, or {sim_core.PPO_SELF_PLAY} for self-play; codes: {_A}")
     ap.add_argument("--resume", default="")
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ppo_ckpt.pt"))
@@ -216,19 +220,19 @@ def main():
     best_lin_wr = -1.0
     if args.resume:
         wl0 = pack_weights_f32(net).tolist()
-        wr_h0 = eval_rust_vs(wl0, p, ovr, 0, 200)
-        wr_l0 = eval_rust_vs(wl0, p, ovr, 1, 200)
+        wr_h0 = eval_rust_vs(wl0, p, ovr, HEURISTIC, 200)
+        wr_l0 = eval_rust_vs(wl0, p, ovr, LINEAR, 200)
         best_lin_wr = wr_l0
         print(f"Resumed baseline eval: vs Heur={wr_h0*100:.1f}% vs Lin={wr_l0*100:.1f}%", flush=True)
     for upd in range(1, args.updates + 1):
         cur_mode = args.opp_mode
         if args.warmup_updates > 0 and upd <= max(1, args.warmup_updates // 4):
-            cur_mode = 0
+            cur_mode = HEURISTIC
         elif args.warmup_updates > 0 and upd <= args.warmup_updates:
-            cur_mode = 1
+            cur_mode = LINEAR
         elif upd % 5 == 0:
             # Periodic Linear anchor inside self-play to prevent drift
-            cur_mode = 1
+            cur_mode = LINEAR
 
         t0 = time.perf_counter()
         w_arr = pack_weights_f32(net)
@@ -352,8 +356,8 @@ def main():
             )
             if upd % 15 == 0 or upd == args.updates:
                 wl = pack_weights_f32(net).tolist()
-                wr_h = eval_rust_vs(wl, p, ovr, 0, 200)
-                wr_l = eval_rust_vs(wl, p, ovr, 1, 200)
+                wr_h = eval_rust_vs(wl, p, ovr, HEURISTIC, 200)
+                wr_l = eval_rust_vs(wl, p, ovr, LINEAR, 200)
                 msg += f" || vs Heur={wr_h*100:.1f}% vs Lin={wr_l*100:.1f}%"
                 if wr_l > best_lin_wr:
                     best_lin_wr = wr_l

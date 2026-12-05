@@ -410,13 +410,13 @@ pub struct RolloutBatch {
 
 /// Run `n_games` end-to-end in `rayon` using pure-Rust `SamplingNeuralPolicy`,
 /// compute GAE returns/advantages, and pack one flat batch for GPU backprop.
-pub fn collect_ppo_rollout(
+pub(crate) fn collect_ppo_rollout(
     weights: Arc<NeuralWeights>,
     decks: &[DeckSpec],
     flags: Flags,
     overrides: &crate::state::OverrideMap,
     n_games: usize,
-    opp_mode: u8,
+    opp: Option<crate::Agent>,
     base_seed: u64,
     gamma: f32,
     gae_lam: f32,
@@ -465,7 +465,7 @@ pub fn collect_ppo_rollout(
                 out.extend(rev);
             };
 
-            if opp_mode == 99 {
+            if opp.is_none() {
                 let p0 = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7));
                 let p1 = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7).wrapping_add(1));
                 let w = play_game(&mut gs, &p0, &p1);
@@ -476,9 +476,12 @@ pub fn collect_ppo_rollout(
                 }
             } else {
                 let p_nn = SamplingNeuralPolicy::new(Arc::clone(&weights), seed.wrapping_mul(7));
-                // Opponents: 1 Linear, 4 FastFlatMC-lin; any other code plays Heuristic.
-                let opp_code = if matches!(opp_mode, 1 | 4) { opp_mode } else { 0 };
-                let opp = crate::AgentPolicy::from_code(opp_code, seed.wrapping_mul(13), &Default::default());
+                // Opponents: Linear, FastFlatMC-lin; any other agent plays Heuristic.
+                let opp = match opp {
+                    Some(a @ (crate::Agent::Linear | crate::Agent::FastFlatMcLin)) => a,
+                    _ => crate::Agent::Heuristic,
+                };
+                let opp = crate::AgentPolicy::new(opp, seed.wrapping_mul(13), &Default::default());
                 let w = if ppo_seat == 0 {
                     play_game(&mut gs, &p_nn, &opp)
                 } else {

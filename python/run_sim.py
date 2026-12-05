@@ -5,12 +5,13 @@ round-robin for a preset under a chosen agent, printing a per-cell win-rate
 matrix (so individual matchups are easy to read) plus per-deck averages and the
 meta spread. Supports per-version faithful rules + card overrides.
 
-Agent codes come from the Rust table (`sim_core.agent_names()`); run with
---help to list them.
+Agents are chosen by name (or by their current integer code); the table lives
+in Rust (`Agent` in src/lib.rs) and is read through `sim_core.agent_codes()`.
+Run with --help to list them.
 
 Usage:
-    python3 python/run_sim.py --version edge --agent 1 -n 1000
-    python3 python/run_sim.py --version v1  --agent 4 -n 200   # strong referee on v1
+    python3 python/run_sim.py --version edge --agent Linear -n 1000
+    python3 python/run_sim.py --version v1  --agent FastFlatMC-lin -n 200   # strong referee on v1
 """
 
 from __future__ import annotations
@@ -24,7 +25,18 @@ import time
 import sim_core
 from sim_presets import CURRENT_VERSION, get_preset, list_presets, overrides_for
 
-AGENT_NAMES = sim_core.agent_names()  # code -> name, defined in src/lib.rs
+AGENT_CODES = sim_core.agent_codes()  # name -> code, defined by `Agent` in src/lib.rs
+AGENT_NAMES = {code: name for name, code in AGENT_CODES.items()}
+
+
+def agent_code(arg):
+    """Parse an agent given by name (case-insensitive) or integer code."""
+    by_name = {name.lower(): code for name, code in AGENT_CODES.items()}
+    if arg.lower() in by_name:
+        return by_name[arg.lower()]
+    if arg.isdigit() and int(arg) in AGENT_NAMES:
+        return int(arg)
+    raise argparse.ArgumentTypeError(f"unknown agent {arg!r}; choose from: {', '.join(AGENT_CODES)}")
 
 
 def wilson(w, n, z=1.96):
@@ -74,8 +86,8 @@ def run_matrix(version, agent, n, faithful=True, *, all_archetypes=False, deckli
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=CURRENT_VERSION, choices=list_presets())
-    ap.add_argument("--agent", type=int, default=1, choices=list(AGENT_NAMES),
-                    help=", ".join(f"{k} {v}" for k, v in AGENT_NAMES.items()))
+    ap.add_argument("--agent", type=agent_code, default=AGENT_CODES["Linear"],
+                    help="agent name or code: " + ", ".join(f"{v} ({k})" for k, v in AGENT_NAMES.items()))
     ap.add_argument("-n", "--games", type=int, default=1000, help="games per pairing")
     ap.add_argument("--all-archetypes", action="store_true", help="include all lists, even if the preset's default field was smaller")
     ap.add_argument("--optimized-from", type=Path, help="use the frozen optimized lists from a co-optimizer JSON report")
