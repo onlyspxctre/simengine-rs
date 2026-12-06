@@ -192,7 +192,7 @@ mod rules {
             gs.players[1].vitality = 4;
             give(&mut gs, 1, "Alpha Defender");
             let cost = give(&mut gs, 1, "Mana Shield");
-            open_combat(&mut gs, defender);
+            attack(&mut gs, &NoResp, defender);
             assert_eq!(gs.winner, None);
             assert_eq!(gs.players[1].vitality, 4);
             assert_eq!(gs.players[1].sources_tapped, 6);
@@ -274,8 +274,7 @@ mod rules {
         }
     }
 
-    /// Open pre-blocker priority with a Fast play. An attacker who passes
-    /// immediately sends combat straight to blocker assignment.
+    /// Put a Fast play on the main stack before the defender gets priority.
     fn open_combat(gs: &mut GameState, defender: &dyn Policy) {
         give(gs, 0, "Flash of Knowledge");
         let opener = CombatScript { play: Action::play(gs.players[0].hand.len() - 1), before: true, block: None };
@@ -443,17 +442,17 @@ mod rules {
     }
 
     #[test]
-    fn attacker_pass_advances_directly_to_blockers() {
+    fn attacker_pass_gives_defender_a_preblock_window_on_an_empty_stack() {
         let mut gs = dummy();
         let attacker = place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
         let flurry = give(&mut gs, 1, "Flurry");
         let cast = CombatScript { play: Action::play(0), before: true, block: None };
         attack(&mut gs, &NoResp, &cast);
-        assert_eq!(gs.players[1].hand[0].uid, flurry);
-        assert_eq!(gs.players[1].vitality, 26);
-        assert_eq!(gs.players[0].vitality, 30);
+        assert!(gs.players[1].graveyard.iter().any(|c| c.uid == flurry));
+        assert_eq!(gs.players[1].vitality, 25); // Attack plus Flurry's damage to both heroes.
+        assert_eq!(gs.players[0].vitality, 29);
         let (p, i) = gs.find_patron(attacker).unwrap();
-        assert_eq!(gs.players[p].board[i].vitality, 3);
+        assert_eq!(gs.players[p].board[i].vitality, 2);
     }
 
     #[test]
@@ -1207,7 +1206,9 @@ mod rules {
             let atk_uid = place(&mut gs, 0, "Alpha Defender", 6, 6, 0, false);
             give(&mut gs, 1, "Prismatic Crystal");
             give(&mut gs, 1, "Beta Defender");
-            open_combat(&mut gs, defender);
+            // The pass resolving Crystal does not spend the defender's
+            // chance to cast Beta before blocks.
+            attack(&mut gs, &NoResp, defender);
             assert_eq!(gs.winner, None);
             assert_eq!(gs.players[1].vitality, 6);
             assert!(gs.find_patron(atk_uid).is_some());

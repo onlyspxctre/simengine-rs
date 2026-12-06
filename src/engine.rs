@@ -1398,9 +1398,13 @@ fn combat_window<P0: Policy, P1: Policy>(
         } else if instant_pending(gs) {
             next = resolve_instant_stack(gs, 0, a0, a1);
             passes = 0;
-        } else if (before_blockers && pidx == atk) || (!before_blockers && gs.stack.is_empty() && pidx == def) {
-            break;
-        } else if !before_blockers && !gs.stack.is_empty() {
+        } else if before_blockers {
+            // Only ordinary passes count. Leave any Fast plays pending for
+            // the post-blocker window, even after two consecutive passes.
+            passes += 1;
+        } else if gs.stack.is_empty() {
+            if pidx == def { break; }
+        } else {
             passes += 1;
         }
     }
