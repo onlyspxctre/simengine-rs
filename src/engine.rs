@@ -191,6 +191,10 @@ impl GameState {
     }
 
     pub fn apply_hero_damage(&mut self, target: usize, raw: i32) -> i32 {
+        self.apply_hero_damage_with(target, raw, &NullPolicy, &NullPolicy)
+    }
+
+    pub(crate) fn apply_hero_damage_with<P0: Policy, P1: Policy>(&mut self, target: usize, raw: i32, a0: &P0, a1: &P1) -> i32 {
         if raw <= 0 || self.winner.is_some() {
             return 0;
         }
@@ -199,16 +203,10 @@ impl GameState {
         if dmg <= 0 {
             return 0;
         }
-        // Death Ward: if this would be lethal and the player has a Death Ward
-        // rune, reveal it to negate the damage (agents always reveal vs lethal).
-        if self.players[target].vitality - dmg <= 0 {
-            if let Some(pos) = self.players[target].runes.iter().position(|r| r.id == Card::DeathWard) {
-                let r = self.players[target].runes.remove(pos);
-                let uid = self.new_uid();
-                self.move_to_graveyard(r.owner, CardInst { uid, id: r.id, owner: r.owner, wither_penalty: 0 });
-                return 0;
-            }
+        if self.players[target].vitality <= dmg && reveal_death_ward(self, target, dmg, a0, a1) {
+            return 0;
         }
+        if self.winner.is_some() { return 0; }
         self.players[target].vitality -= dmg;
         if self.players[target].vitality <= 0 && self.winner.is_none() {
             self.winner = Some(1 - target);
@@ -733,7 +731,7 @@ pub(crate) fn draw_phase<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize
                 gs.pay_cost(pidx, 0, 2);
             }
             2 => {
-                gs.apply_hero_damage(pidx, 12);
+                gs.apply_hero_damage_with(pidx, 12, a0, a1);
                 if gs.winner.is_none() {
                     if let Some(old) = gs.arena.take() {
                         let uid = gs.new_uid();
@@ -750,7 +748,7 @@ pub(crate) fn draw_phase<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize
                 }
             }
             _ => {
-                gs.apply_hero_damage(pidx, 2);
+                gs.apply_hero_damage_with(pidx, 2, a0, a1);
             }
         }
     }
@@ -940,12 +938,12 @@ fn main_window(gs: &GameState, pidx: usize) -> bool {
 /// Timing for a proposed cast, including card-specific overrides. Only spells
 /// are affected by Shifting Entropy; Timeline Remnant covers all plays.
 pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
-    if gs.winner.is_some() || matches!(id, Card::SandMonster | Card::Dispell) {
-        return None; // dedicated interrupt paths, not ordinary casts
+    if gs.winner.is_some() {
+        return None;
     }
     let d = card_def(id);
     let base = gs.overrides.get(&id).and_then(|o| o.speed).unwrap_or_else(|| {
-        if id == Card::FlashOfKnowledge && gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() {
+        if id == Card::FlashOfKnowledge && pidx != gs.active_player {
             2
         } else {
             speed_code(d.speed)
@@ -958,12 +956,15 @@ pub(crate) fn legal_cast_speed(gs: &GameState, pidx: usize, id: CardId) -> Optio
     } else {
         base
     };
-    if id == Card::AlphaDefender && (!gs.in_attack_step || speed != 2) {
+    if (id == Card::AlphaDefender && (!gs.in_attack_step || speed != 2))
+        || (id == Card::SandMonster && (pidx == gs.active_player || speed != 2))
+        || (speed != 2 && instant_pending(gs))
+    {
         return None;
     }
     let legal = match speed {
         0 => main_window(gs, pidx),
-        1 => pidx == gs.active_player || !gs.stack.is_empty(),
+        1 => pidx == gs.active_player || gs.in_attack_step || !gs.stack.is_empty(),
         2 => pidx == gs.active_player || gs.in_attack_step || !gs.stack.is_empty(),
         _ => false,
     };
@@ -975,14 +976,21 @@ pub(crate) fn hand_cast_cost(gs: &GameState, pidx: usize, id: CardId, alt_mode: 
     match (id, alt_mode) {
         (Card::DisplacedWarrior, 1) => Some((1, 0)),
         (Card::GreedyGoblin, 2) => Some((cost.0, cost.1 + 1)),
-        (Card::FlashOfKnowledge, 0) if gs.flags.flash_of_knowledge_mode == 0 && !gs.stack.is_empty() => Some((1, 0)),
-        (Card::FlashOfKnowledge, 0) if gs.flags.flash_of_knowledge_mode != 0 && pidx != gs.active_player => Some((2, 0)),
+        (Card::FlashOfKnowledge, 0) if pidx != gs.active_player => Some((1, 0)),
         (_, 0) => Some(cost),
         _ => None,
     }
 }
 
 fn valid_target(gs: &GameState, caster: usize, id: CardId, t: TargetInfo) -> bool {
+    if id == Card::Dispell {
+        return t.kind == STACK_PERMANENT_TARGET && gs.stack.iter().any(|item| item.uid == t.uid && is_dispell_target(item));
+    }
+    if id == Card::SandMonster {
+        return t.kind == STACK_SPELL_TARGET && gs.stack.iter().any(|item| {
+            item.uid == t.uid && item.is_spell && !item.negated
+        });
+    }
     if id == Card::TimePassage {
         if (gs.players[caster].main_deck.len() as i32) < gs.flags.time_passage_min_deck {
             return false;
@@ -1074,6 +1082,16 @@ fn push_card_plays(gs: &GameState, pidx: usize, idx: usize, id: CardId, from_exi
         return;
     }
     match id {
+        Card::Dispell => {
+            for item in gs.stack.iter().rev().filter(|item| is_dispell_target(item)) {
+                out.push(make_plain(item.uid, item.controller as i32, STACK_PERMANENT_TARGET, 0, 0));
+            }
+        }
+        Card::SandMonster => {
+            for item in gs.stack.iter().rev().filter(|item| item.is_spell && !item.negated) {
+                out.push(make_plain(item.uid, item.controller as i32, STACK_SPELL_TARGET, 0, 0));
+            }
+        }
         Card::AlphaDefender | Card::Repress => exile_cast_actions(gs, pidx, idx, id, from_exile, out),
         Card::Retrospection => {
             let mut seen_ids = Vec::new();
@@ -1227,7 +1245,7 @@ fn apply_action_mono<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, ac
         Action::PlayCard { .. } => { cast_hand_card(gs, pidx, act, false, a0, a1); }
         Action::PlayExile { .. } => { cast_exile_card(gs, pidx, act, false, a0, a1); }
         Action::PlayGraveyard { gy_idx } => { cast_graveyard_card(gs, pidx, gy_idx, a0, a1); }
-        Action::PlayShackling { hand_idx, targets } => { cast_shackling_card(gs, pidx, hand_idx, targets, a0, a1); }
+        Action::PlayShackling { hand_idx, targets } => { cast_shackling_card(gs, pidx, hand_idx, targets, false, a0, a1); }
         _ if !main_window(gs, pidx) || gs.winner.is_some() => {}
         Action::Attack { .. } => {
             run_attack_step(gs, pidx, a0, a1);
@@ -1236,7 +1254,7 @@ fn apply_action_mono<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, ac
             hero_attack_patron(gs, pidx, target_uid, a0, a1);
         }
         Action::ActivateAbility { patron_uid } => {
-            activate_ability(gs, pidx, patron_uid);
+            activate_ability(gs, pidx, patron_uid, false, a0, a1);
         }
     }
 }
@@ -1268,7 +1286,7 @@ fn hero_attack_patron<P0: Policy, P1: Policy>(
         return;
     }
     if gs.find_patron(target_uid).is_none_or(|(p, i)| p != def || gs.players[p].board[i].is_asleep()) {
-        gs.apply_hero_damage(def, w_atk);
+        gs.apply_hero_damage_with(def, w_atk, a0, a1);
         spend_weapon_durability(gs, atk);
         gs.in_attack_step = false;
         return;
@@ -1285,7 +1303,7 @@ fn hero_attack_patron<P0: Policy, P1: Policy>(
         }
         let alive = gs.find_patron(target_uid).map(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()).unwrap_or(false);
         if alive && gs.winner.is_none() {
-            gs.apply_hero_damage(atk, blk_dmg);
+            gs.apply_hero_damage_with(atk, blk_dmg, a0, a1);
         }
     } else {
         combat_damage_to_patron(gs, tp, target_uid, w_atk, atk, false, a0, a1);
@@ -1296,7 +1314,7 @@ fn hero_attack_patron<P0: Policy, P1: Policy>(
             }
         }
         if gs.winner.is_none() {
-            gs.apply_hero_damage(atk, blk_dmg);
+            gs.apply_hero_damage_with(atk, blk_dmg, a0, a1);
         }
     }
     // Durability.
@@ -1306,34 +1324,35 @@ fn hero_attack_patron<P0: Policy, P1: Policy>(
 }
 
 /// Activated tap abilities: mana dorks and Fruit of Eternality's heal.
-fn activate_ability(gs: &mut GameState, pidx: usize, uid: u32) {
-    let (p, i) = match gs.find_patron(uid) {
-        Some(x) if x.0 == pidx => x,
-        _ => return,
+fn ability_speed(gs: &GameState, pidx: usize, id: CardId) -> Option<u8> {
+    match id {
+        Card::ScarletDefect | Card::FarmerOfThePrairie => {
+            if gs.has_timeline_remnant(1 - pidx) {
+                main_window(gs, pidx).then_some(0)
+            } else {
+                (gs.active_player == pidx || gs.in_attack_step || !gs.stack.is_empty()).then_some(2)
+            }
+        }
+        Card::ChromaticGolem | Card::FruitOfEternality if main_window(gs, pidx) => Some(0),
+        _ => None,
+    }
+}
+
+fn activate_ability<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, uid: u32, responding: bool, a0: &P0, a1: &P1) -> bool {
+    let Some((p, i)) = gs.find_patron(uid) else { return false };
+    let patron = &gs.players[p].board[i];
+    if p != pidx || patron.is_asleep() || patron.tapped { return false; }
+    let id = patron.id;
+    let Some(speed) = ability_speed(gs, pidx, id) else { return false };
+    gs.players[p].board[i].tapped = true;
+    let item = StackItem {
+        uid: gs.new_uid(), controller: pidx, is_spell: false, negated: false,
+        kind: StackKind::Ability(id, uid), card: None, target_uid: 0, target_pidx: -1,
+        target_kind: 0, mode: 0, alt_mode: 0, cast_speed: speed, extra_targets: [0, 0],
     };
-    if gs.players[p].board[i].is_asleep() || gs.players[p].board[i].tapped {
-        return;
-    }
-    match gs.players[p].board[i].id {
-        Card::ScarletDefect => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_colored += 1;
-            gs.destroy_patron(p, i);
-        }
-        Card::FarmerOfThePrairie => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_neutral += 1;
-        }
-        Card::ChromaticGolem => {
-            gs.players[p].board[i].tapped = true;
-            gs.players[pidx].floating_colored += 1;
-        }
-        Card::FruitOfEternality => {
-            gs.players[p].board[i].tapped = true;
-            gs.heal_hero(pidx, 3);
-        }
-        _ => {}
-    }
+    if responding { gs.stack.push(item); }
+    else { push_card_and_maybe_resolve(gs, pidx, item, a0, a1); }
+    true
 }
 
 /// Optional attack-step plays. Fast plays stay pending until damage; Instants
@@ -1356,10 +1375,9 @@ fn combat_window<P0: Policy, P1: Policy>(
         actions.clear();
         actions.push(Action::Pass);
         card_actions(gs, pidx, &mut actions);
-        if actions.len() <= 1 {
-            passes += 1;
-            continue;
-        }
+        actions.extend(gs.players[pidx].board.iter().filter(|p| {
+            !p.is_asleep() && !p.tapped && ability_speed(gs, pidx, p.id) == Some(2)
+        }).map(|p| Action::ActivateAbility { patron_uid: p.uid }));
         let live_attackers;
         let visible = if acted {
             live_attackers = attackers.iter().copied().filter(|a| {
@@ -1369,19 +1387,20 @@ fn combat_window<P0: Policy, P1: Policy>(
             }).collect::<Vec<_>>();
             live_attackers.as_slice()
         } else { attackers };
-        let choice = if pidx == 0 {
-            a0.choose_combat_play(gs, pidx, visible, before_blockers, &actions)
-        } else {
-            a1.choose_combat_play(gs, pidx, visible, before_blockers, &actions)
-        };
-        if actions.get(choice).is_some_and(|&act| match act {
-            Action::PlayCard { .. } => cast_hand_card(gs, pidx, act, false, a0, a1),
-            Action::PlayExile { .. } => cast_exile_card(gs, pidx, act, false, a0, a1),
-            _ => false,
-        }) {
+        let policy: &dyn Policy = if pidx == 0 { a0 } else { a1 };
+        let dispell = dispell_response(gs, pidx, policy);
+        let choice = if actions.len() == 1 || dispell.is_some() { 0 }
+        else if pidx == 0 { a0.choose_combat_play(gs, pidx, visible, before_blockers, &actions) }
+        else { a1.choose_combat_play(gs, pidx, visible, before_blockers, &actions) };
+        if dispell.or_else(|| actions.get(choice).copied()).is_some_and(|act| response_action(gs, pidx, act, a0, a1)) {
             acted = true;
             passes = 0;
-        } else {
+        } else if instant_pending(gs) {
+            next = resolve_instant_stack(gs, 0, a0, a1);
+            passes = 0;
+        } else if (before_blockers && pidx == atk) || (!before_blockers && gs.stack.is_empty() && pidx == def) {
+            break;
+        } else if !before_blockers && !gs.stack.is_empty() {
             passes += 1;
         }
     }
@@ -1438,7 +1457,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
                 };
                 let pay = if atk == 0 { a0.outrider_pay(gs, atk, cost) } else { a1.outrider_pay(gs, atk, cost) };
                 if pay {
-                    let dealt = gs.apply_hero_damage(atk, cost);
+                    let dealt = gs.apply_hero_damage_with(atk, cost, a0, a1);
                     if gs.winner.is_none() && (dealt > 0 || cost == 0 || gs.hardened_amount() > 0) {
                         if let Some((p, i)) = gs.find_patron(uid) {
                             gs.players[p].board[i].temp_keywords |= Keywords::FIRST_STRIKE;
@@ -1456,7 +1475,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
     if hero_can {
         // Crimson Stained Axe self-damage to attack.
         if gs.players[atk].weapon.as_ref().unwrap().id == Card::CrimsonStainedAxe {
-            gs.apply_hero_damage(atk, gs.flags.axe_self_dmg);
+            gs.apply_hero_damage_with(atk, gs.flags.axe_self_dmg, a0, a1);
             if gs.winner.is_some() {
                 gs.in_attack_step = false;
                 return;
@@ -1489,21 +1508,6 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
         }
     };
     let mut infos: Vec<AttackerInfo> = attackers.iter().map(|a| descr(gs, a)).collect();
-    if combat_window(gs, atk, &infos, true, a0, a1) {
-        // Alpha's cost can remove one of your already-declared attackers.
-        attackers.retain(|&(hero, uid)| {
-            if hero { gs.players[atk].weapon.is_some() } else {
-                gs.find_patron(uid).is_some_and(|(p, i)| p == atk && !gs.players[p].board[i].is_asleep())
-            }
-        });
-        if attackers.is_empty() || gs.winner.is_some() {
-            resolve_stack(gs, a0, a1);
-            gs.in_attack_step = false;
-            return;
-        }
-        infos = attackers.iter().map(|a| descr(gs, a)).collect();
-    }
-
     // --- Forced blocks: Vindicator attacker or Feeble blocker ---
     // assignments[attacker_index] = Some(blocker_uid)
     let mut assignments: Vec<Option<u32>> = vec![None; attackers.len()];
@@ -1558,6 +1562,38 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
             if let Some(c) = cand {
                 assignments[k] = Some(c.uid);
                 used_blockers.insert(c.uid);
+            }
+        }
+    }
+
+    for (info, &blocker) in infos.iter_mut().zip(&assignments) {
+        info.blocker_uid = blocker;
+    }
+    if combat_window(gs, atk, &infos, true, a0, a1) {
+        // A response can remove a declared attacker, but cannot redeclare it.
+        for k in (0..attackers.len()).rev() {
+            let (hero, uid) = attackers[k];
+            if if hero { gs.players[atk].weapon.is_none() } else {
+                !gs.find_patron(uid).is_some_and(|(p, i)| p == atk && !gs.players[p].board[i].is_asleep())
+            } {
+                attackers.remove(k);
+                assignments.remove(k);
+            }
+        }
+        if gs.winner.is_some() {
+            gs.in_attack_step = false;
+            return;
+        }
+        used_blockers.clear();
+        infos = attackers.iter().map(|a| descr(gs, a)).collect();
+        for (info, blocker) in infos.iter_mut().zip(&mut assignments) {
+            if let Some(uid) = *blocker {
+                if gs.find_patron(uid).is_some_and(|(p, i)| p == def && !gs.players[p].board[i].is_asleep()) {
+                    used_blockers.insert(uid);
+                    info.blocker_uid = Some(uid);
+                } else {
+                    *blocker = None;
+                }
             }
         }
     }
@@ -1623,7 +1659,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
 
         if !blocker_valid {
             // unblocked -> hero
-            gs.apply_hero_damage(def, atk_dmg);
+            gs.apply_hero_damage_with(def, atk_dmg, a0, a1);
         } else {
             let b_uid = b_uid.unwrap();
             let (bp, bi) = gs.find_patron(b_uid).unwrap();
@@ -1646,7 +1682,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
                     .unwrap_or(false);
                 if blocker_alive && gs.winner.is_none() {
                     if is_hero {
-                        gs.apply_hero_damage(atk, blk_dmg);
+                        gs.apply_hero_damage_with(atk, blk_dmg, a0, a1);
                     } else {
                         combat_damage_to_patron(gs, atk, a_uid, blk_dmg, def, false, a0, a1);
                     }
@@ -1669,7 +1705,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
                         }
                     }
                     if gs.winner.is_none() {
-                        gs.apply_hero_damage(atk, blk_dmg);
+                        gs.apply_hero_damage_with(atk, blk_dmg, a0, a1);
                     }
                 } else {
                     let atk_vit = gs.find_patron(a_uid).map(|(p, i)| gs.players[p].board[i].vitality).unwrap_or(0);
@@ -1690,7 +1726,7 @@ fn run_attack_step<P0: Policy, P1: Policy>(gs: &mut GameState, atk: usize, a0: &
                         maybe_enrage(gs, atk, a_uid, act_to_atk, a0, a1);
                     }
                     if exc_def_hero > 0 {
-                        gs.apply_hero_damage(def, exc_def_hero + h);
+                        gs.apply_hero_damage_with(def, exc_def_hero + h, a0, a1);
                     }
                     let _ = (atk_vit, exc_atk_hero);
                     gs.check_deaths();
@@ -1733,7 +1769,7 @@ fn combat_damage_to_patron<P0: Policy, P1: Policy>(
     if cleave {
         let excess = (raw - (vit_before + h)).max(0);
         if excess > 0 {
-            gs.apply_hero_damage(1 - source, excess);
+            gs.apply_hero_damage_with(1 - source, excess, a0, a1);
         }
     }
     if actual > 0 || h > 0 {
@@ -1753,93 +1789,34 @@ fn maybe_enrage<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, uid: u3
     }
 }
 
-/// Sand Monster interrupt: if the opponent (opp) holds Sand Monster, can pay
-/// its cost, and its policy opts in, negate the caster's spell: move the spell
-/// to the top of the caster's deck and summon a 2/1 for the opponent. Returns
-/// true if the spell was negated.
-fn check_sand_monster<P0: Policy, P1: Policy>(
-    gs: &mut GameState,
-    caster: usize,
-    opp: usize,
-    spell_id: CardId,
-    spell_uid: u32,
-    a0: &P0,
-    a1: &P1,
-) -> bool {
-    let sand_want = |gs: &GameState, opp: usize, spell_id: CardId| -> bool {
-        if opp == 0 { a0.sand_monster(gs, opp, spell_id) } else { a1.sand_monster(gs, opp, spell_id) }
+/// A revealed Rune pauses the damage event, not just its enclosing spell.
+/// Its pending stack entry prevents a second reveal while it stays in play.
+fn reveal_death_ward<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, dmg: i32, a0: &P0, a1: &P1) -> bool {
+    let Some(rune) = gs.players[pidx].runes.iter().find(|r| {
+        r.id == Card::DeathWard && !gs.stack.iter().any(|item| item.kind == StackKind::RevealRune(r.uid))
+    }).cloned() else { return false };
+    let policy: &dyn Policy = if pidx == 0 { a0 } else { a1 };
+    if !policy.reveal_death_ward(gs, pidx, dmg) { return false; }
+    let floor = gs.stack.len();
+    let item = StackItem {
+        uid: gs.new_uid(), controller: pidx, is_spell: false, negated: false,
+        kind: StackKind::RevealRune(rune.uid), card: Some(CardInst { uid: rune.uid, id: rune.id, owner: rune.owner, wither_penalty: 0 }),
+        target_uid: 0, target_pidx: -1, target_kind: 0, mode: 0, alt_mode: 0, cast_speed: 0, extra_targets: [0, 0],
     };
-    let opp_allows = if opp == 0 { a0.allows_interrupts() } else { a1.allows_interrupts() };
-    if !opp_allows {
-        return false;
+    gs.stack.push(item);
+    if a0.allows_interrupts() || a1.allows_interrupts() {
+        open_response_window(gs, pidx, floor + 1, a0, a1);
     }
-    // Sand Monster cannot negate a token spell (Prismatic Crystal).
-    if card_def(spell_id).is_token {
-        return false;
+    while gs.stack.len() > floor + 1 && gs.winner.is_none() {
+        resolve_top(gs, a0, a1);
     }
-    // Sand Monster is Instant (base speed 2); Timeline Remnant/Shifting Entropy
-    // can slow it below interrupt speed, disabling it.
-    if gs.has_timeline_remnant(1 - opp) {
-        return false;
+    let prevented = !gs.stack[floor].negated;
+    gs.stack.truncate(floor);
+    if let Some(pos) = gs.players[pidx].runes.iter().position(|r| r.uid == rune.uid) {
+        gs.players[pidx].runes.remove(pos);
+        gs.move_to_graveyard(rune.owner, CardInst { uid: rune.uid, id: rune.id, owner: rune.owner, wither_penalty: 0 });
     }
-    let sm_id = Card::SandMonster;
-    let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == sm_id) {
-        Some(p) => p,
-        None => return false,
-    };
-    // Cost to cast Sand Monster as interrupt: its printed cost (2Y).
-    let (col, gray) = gs.card_cost(opp, sm_id);
-    if !gs.can_pay(opp, col, gray) {
-        return false;
-    }
-    if !sand_want(gs, opp, spell_id) {
-        return false;
-    }
-    gs.pay_cost(opp, col, gray);
-    let sm = gs.players[opp].hand.remove(hand_pos);
-    // Sand Monster resolves: summon 2/1 for opp.
-    gs.summon_patron(opp, sm.id);
-    // Negated spell returns to top of the caster's deck.
-    gs.players[caster].main_deck.insert(0, CardInst { uid: spell_uid, id: spell_id, owner: caster, wither_penalty: 0 });
-    true
-}
-
-/// Dispell interrupt: if the opponent holds Dispell, can pay (3B), and opts in,
-/// negate a Node/Rune/Arena being played. Returns true if negated (caller sends
-/// the permanent card to the graveyard).
-fn check_dispell<P0: Policy, P1: Policy>(
-    gs: &mut GameState,
-    _caster: usize,
-    opp: usize,
-    perm_id: CardId,
-    a0: &P0,
-    a1: &P1,
-) -> bool {
-    let opp_allows = if opp == 0 { a0.allows_interrupts() } else { a1.allows_interrupts() };
-    if !opp_allows {
-        return false;
-    }
-    let disp_id = Card::Dispell;
-    // Dispell is Fast (base 1); disabled if slowed to Slow by Timeline Remnant.
-    if gs.effective_speed(opp, 1) == 0 {
-        return false;
-    }
-    let hand_pos = match gs.players[opp].hand.iter().position(|c| c.id == disp_id) {
-        Some(p) => p,
-        None => return false,
-    };
-    let (col, gray) = gs.card_cost(opp, disp_id);
-    if !gs.can_pay(opp, col, gray) {
-        return false;
-    }
-    let want = if opp == 0 { a0.cast_dispell(gs, opp, perm_id) } else { a1.cast_dispell(gs, opp, perm_id) };
-    if !want {
-        return false;
-    }
-    gs.pay_cost(opp, col, gray);
-    let d = gs.players[opp].hand.remove(hand_pos);
-    gs.move_to_graveyard(opp, d);
-    true
+    prevented
 }
 
 fn spend_weapon_durability(gs: &mut GameState, pidx: usize) {
@@ -1866,10 +1843,8 @@ fn destroy_weapon(gs: &mut GameState, pidx: usize) {
 }
 
 // ===================== Stack subsystem =====================
-// Faithful to Python: spells/abilities go on the stack, a response window lets
-// the opponent (then the initiator) respond at Fast/Instant speed, and when both
-// pass the stack resolves LIFO (deferred until damage during combat). Instants
-// resolve directly; Sand Monster can interrupt either a stack spell or an Instant.
+// The main stack resolves as a batch. Instants occupy a suffix that resolves
+// on one pass, returning priority to the player who opened it.
 
 use crate::state::{StackItem, StackKind};
 
@@ -1880,7 +1855,6 @@ fn push_card_and_maybe_resolve<P0: Policy, P1: Policy>(
     gs: &mut GameState,
     pidx: usize,
     item: StackItem,
-    open_window: bool,
     a0: &P0,
     a1: &P1,
 ) {
@@ -1892,58 +1866,101 @@ fn push_card_and_maybe_resolve<P0: Policy, P1: Policy>(
         return;
     }
     gs.stack.push(item);
-    if open_window && !both_silent {
-        open_response_window(gs, pidx, a0, a1);
+    if !both_silent {
+        open_response_window(gs, pidx, 0, a0, a1);
     }
     if was_empty && !gs.in_attack_step {
         resolve_stack(gs, a0, a1);
     }
 }
 
-/// Point-check interrupts on the current top spell (Sand Monster / Counterspell).
-/// Returns true if the top was negated and popped.
-fn interrupt_top_spell<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1) -> bool {
-    let top = match gs.stack.last() {
-        Some(t) if t.is_spell && !t.negated && t.card.is_some() => t.clone(),
-        _ => return false,
-    };
-    let caster = top.controller;
-    let opp = 1 - caster;
-    let c = top.card.as_ref().unwrap();
-    if check_sand_monster(gs, caster, opp, c.id, c.uid, a0, a1) {
-        // Sand Monster already returned the spell to caster's deck; pop negated.
-        gs.stack.pop();
-        return true;
-    }
-    false
+const STACK_SPELL_TARGET: u8 = 8;
+const STACK_PERMANENT_TARGET: u8 = 9;
+
+fn is_dispell_target(item: &StackItem) -> bool {
+    !item.negated && item.card.as_ref().is_some_and(|c| {
+        matches!(c.def().spell_subtype, SpellSubtype::Node | SpellSubtype::Arena | SpellSubtype::Rune)
+    })
 }
 
-/// Open a response window: opponent then initiator may respond until both pass.
-fn open_response_window<P0: Policy, P1: Policy>(gs: &mut GameState, initiator: usize, a0: &P0, a1: &P1) {
-    // First, point-check interrupt on the top spell.
-    if interrupt_top_spell(gs, a0, a1) {
-        if gs.stack.is_empty() {
-            return;
-        }
+fn instant_pending(gs: &GameState) -> bool {
+    gs.stack.last().is_some_and(|item| item.cast_speed == 2)
+}
+
+/// One pass resolves the Instant suffix, never the underlying main stack.
+/// Capture the opener before resolving: it might be negated or voided.
+fn resolve_instant_stack<P0: Policy, P1: Policy>(gs: &mut GameState, floor: usize, a0: &P0, a1: &P1) -> usize {
+    let first = gs.stack.iter().rposition(|item| item.cast_speed != 2).map_or(0, |i| i + 1).max(floor);
+    let opener = gs.stack[first].controller;
+    while gs.stack.len() > first && gs.winner.is_none() {
+        resolve_top(gs, a0, a1);
     }
+    opener
+}
+
+fn dispell_response(gs: &GameState, pidx: usize, policy: &dyn Policy) -> Option<Action> {
+    if !policy.allows_interrupts() { return None; }
+    let top = gs.stack.last()?;
+    if top.controller == pidx || !is_dispell_target(top) { return None; }
+    let hand_idx = gs.players[pidx].hand.iter().position(|c| c.id == Card::Dispell)?;
+    legal_cast_speed(gs, pidx, Card::Dispell)?;
+    let (col, gray) = hand_cast_cost(gs, pidx, Card::Dispell, 0)?;
+    (gs.can_pay(pidx, col, gray) && policy.cast_dispell(gs, pidx, top.card.as_ref()?.id))
+        .then(|| Action::play_at(hand_idx, top.uid, top.controller as i32, STACK_PERMANENT_TARGET, 0))
+}
+
+/// Give the policy a chance to reopen priority immediately before a spell
+/// resolves. Keep the interrupted spell below the new Instant response window.
+fn offer_sand_interrupt<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1) {
+    let Some(top) = gs.stack.last() else { return };
+    if top.negated || !top.is_spell { return; }
+    let Some(spell) = top.card.as_ref() else { return };
+    let pidx = 1 - top.controller;
+    let policy: &dyn Policy = if pidx == 0 { a0 } else { a1 };
+    if !policy.allows_interrupts() || gs.has_timeline_remnant(top.controller) { return; }
+    let Some(hand_idx) = gs.players[pidx].hand.iter().position(|c| c.id == Card::SandMonster) else { return };
+    let (col, gray) = gs.card_cost(pidx, Card::SandMonster);
+    if !gs.can_pay(pidx, col, gray) || !policy.sand_monster(gs, pidx, spell.id) { return; }
+    let (target_uid, target_pidx) = (top.uid, top.controller as i32);
+    let floor = gs.stack.len();
+    let Some(card) = pay_card_cast(gs, pidx, hand_idx, None, 0) else { return };
+    let target = TargetInfo { uid: target_uid, pidx: target_pidx, kind: STACK_SPELL_TARGET, ..Default::default() };
+    finish_card_cast(gs, pidx, card, 2, target, 0, true, a0, a1);
+    open_response_window(gs, pidx, floor, a0, a1);
+    while gs.stack.len() > floor && gs.winner.is_none() { resolve_top(gs, a0, a1); }
+    // A winning response can leave an item above the interrupted spell.
+    gs.stack.truncate(floor);
+}
+
+fn response_action<P0: Policy, P1: Policy>(gs: &mut GameState, pidx: usize, act: Action, a0: &P0, a1: &P1) -> bool {
+    match act {
+        Action::PlayCard { .. } => cast_hand_card(gs, pidx, act, true, a0, a1),
+        Action::PlayExile { .. } => cast_exile_card(gs, pidx, act, true, a0, a1),
+        Action::PlayShackling { hand_idx, targets } => cast_shackling_card(gs, pidx, hand_idx, targets, true, a0, a1),
+        Action::ActivateAbility { patron_uid } => activate_ability(gs, pidx, patron_uid, true, a0, a1),
+        _ => false,
+    }
+}
+
+/// `floor` keeps suspended plays visible to responses but prevents an
+/// Instant pass from resolving them as part of the interrupt window.
+fn open_response_window<P0: Policy, P1: Policy>(gs: &mut GameState, initiator: usize, floor: usize, a0: &P0, a1: &P1) {
     let mut next = 1 - initiator;
-    let mut consecutive_passes = 0;
-    let mut safety = 0;
-    while consecutive_passes < 2 && safety < 20 && gs.winner.is_none() && !gs.stack.is_empty() {
-        safety += 1;
-        let resp = if next == 0 { a0.respond_to_stack(gs, next) } else { a1.respond_to_stack(gs, next) };
-        let acted = resp.is_some_and(|act| match act {
-            Action::PlayCard { .. } => cast_hand_card(gs, next, act, true, a0, a1),
-            Action::PlayExile { .. } => cast_exile_card(gs, next, act, true, a0, a1),
-            _ => false,
-        });
-        if acted {
-            consecutive_passes = 0;
-            interrupt_top_spell(gs, a0, a1);
+    let mut passes = 0;
+    for _ in 0..40 {
+        if passes == 2 || gs.winner.is_some() { break; }
+        let policy: &dyn Policy = if next == 0 { a0 } else { a1 };
+        let resp = dispell_response(gs, next, policy).or_else(|| policy.respond_to_stack(gs, next));
+        if resp.is_some_and(|act| response_action(gs, next, act, a0, a1)) {
+            next = 1 - next;
+            passes = 0;
+        } else if gs.stack.len() > floor && instant_pending(gs) {
+            next = resolve_instant_stack(gs, floor, a0, a1);
+            passes = 0;
         } else {
-            consecutive_passes += 1;
+            next = 1 - next;
+            passes += 1;
         }
-        next = 1 - next;
     }
 }
 
@@ -1966,30 +1983,17 @@ fn finish_card_cast<P0: Policy, P1: Policy>(
             pt.vitality += 1;
         }
     }
-    let opp = 1 - pidx;
-    if matches!(d.spell_subtype, SpellSubtype::Node | SpellSubtype::Arena | SpellSubtype::Rune)
-        && check_dispell(gs, pidx, opp, c.id, a0, a1)
-    {
-        gs.move_to_graveyard(c.owner, c);
-        return;
-    }
-    if speed == 2 && d.kind == Kind::Spell && check_sand_monster(gs, pidx, opp, c.id, c.uid, a0, a1) {
-        return;
-    }
     let item = StackItem {
         uid: gs.new_uid(), controller: pidx, is_spell: d.kind == Kind::Spell,
-        negated: false, kind: StackKind::PlayCard, card: Some(c), patron_uid: 0,
+        negated: false, kind: StackKind::PlayCard, card: Some(c),
         target_uid: ti.uid, target_pidx: ti.pidx, target_kind: ti.kind, mode: ti.mode, alt_mode,
         cast_speed: speed,
         extra_targets: ti.extra,
     };
-    if speed == 2 {
-        resolve_stack_item(gs, item, a0, a1);
-        gs.check_deaths();
-    } else if responding {
+    if responding {
         gs.stack.push(item);
     } else {
-        push_card_and_maybe_resolve(gs, pidx, item, true, a0, a1);
+        push_card_and_maybe_resolve(gs, pidx, item, a0, a1);
     }
 }
 
@@ -2072,7 +2076,7 @@ fn cast_graveyard_card<P0: Policy, P1: Policy>(
 }
 
 fn cast_shackling_card<P0: Policy, P1: Policy>(
-    gs: &mut GameState, pidx: usize, hand_idx: usize, targets: [u32; 3], a0: &P0, a1: &P1,
+    gs: &mut GameState, pidx: usize, hand_idx: usize, targets: [u32; 3], responding: bool, a0: &P0, a1: &P1,
 ) -> bool {
     let Some(c) = gs.players[pidx].hand.get(hand_idx).filter(|c| c.id == Card::ShacklingChains) else {
         return false;
@@ -2083,7 +2087,7 @@ fn cast_shackling_card<P0: Policy, P1: Policy>(
         return false;
     }
     let Some(c) = pay_card_cast(gs, pidx, hand_idx, None, 0) else { return false };
-    finish_card_cast(gs, pidx, c, speed, target, 0, false, a0, a1);
+    finish_card_cast(gs, pidx, c, speed, target, 0, responding, a0, a1);
     true
 }
 
@@ -2097,32 +2101,39 @@ fn speed_code(s: Speed) -> u8 {
 
 /// Resolve the stack LIFO until empty.
 fn resolve_stack<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1) {
-    while let Some(item) = gs.stack.pop() {
-        if gs.winner.is_some() {
-            break;
-        }
-        if item.negated {
-            if let (true, Some(c)) = (item.is_spell, item.card.clone()) {
-                gs.move_to_graveyard(item.controller, c);
-            }
-            continue;
-        }
-        resolve_stack_item(gs, item, a0, a1);
-        gs.check_deaths();
+    while !gs.stack.is_empty() && gs.winner.is_none() {
+        resolve_top(gs, a0, a1);
     }
+}
+
+fn resolve_top<P0: Policy, P1: Policy>(gs: &mut GameState, a0: &P0, a1: &P1) {
+    offer_sand_interrupt(gs, a0, a1);
+    if gs.winner.is_some() { return; }
+    let item = gs.stack.pop().expect("pending stack item");
+    if item.negated {
+        if let Some(c) = item.card.filter(|c| !c.def().is_token) {
+            gs.move_to_graveyard(c.owner, c);
+        }
+        return;
+    }
+    resolve_stack_item(gs, item, a0, a1);
+    gs.check_deaths();
 }
 
 /// Resolve a single stack item (a cast card or an activated ability).
 fn resolve_stack_item<P0: Policy, P1: Policy>(gs: &mut GameState, item: StackItem, a0: &P0, a1: &P1) {
     let pidx = item.controller;
-    if item.kind == StackKind::Ability {
-        // Fruit / Chromatic Golem tap abilities resolved from the stack.
-        if let Some((p, i)) = gs.find_patron(item.patron_uid) {
-            match gs.players[p].board[i].id {
-                Card::FruitOfEternality => { gs.heal_hero(pidx, 3); }
-                Card::ChromaticGolem => { gs.players[pidx].floating_colored += 1; }
-                _ => {}
+    if let StackKind::Ability(id, uid) = item.kind {
+        match id {
+            Card::FruitOfEternality => { gs.heal_hero(pidx, 3); }
+            Card::FarmerOfThePrairie => gs.players[pidx].floating_neutral += 1,
+            Card::ChromaticGolem | Card::ScarletDefect => {
+                gs.players[pidx].floating_colored += 1;
+                if id == Card::ScarletDefect {
+                    if let Some((p, i)) = gs.find_patron(uid) { gs.destroy_patron(p, i); }
+                }
             }
+            _ => unreachable!("unsupported activated ability"),
         }
         return;
     }
@@ -2138,6 +2149,14 @@ fn resolve_stack_item<P0: Policy, P1: Policy>(gs: &mut GameState, item: StackIte
     }
     match d.kind {
         Kind::Patron => {
+            if c.id == Card::SandMonster {
+                let target = gs.stack.iter_mut().find(|pending| pending.uid == ti.uid).unwrap();
+                target.negated = true;
+                let spell = target.card.take().expect("spell on stack");
+                if !spell.def().is_token {
+                    gs.players[1 - pidx].main_deck.insert(0, spell);
+                }
+            }
             let pol: &dyn Policy = if pidx == 0 { a0 } else { a1 };
             let uid = gs.summon_patron_with(pidx, c.id, pol);
             if c.id == Card::DisplacedWarrior && item.alt_mode == 1 {
@@ -2159,6 +2178,10 @@ fn resolve_stack_item<P0: Policy, P1: Policy>(gs: &mut GameState, item: StackIte
                 kw_add: ov.kw_add, kw_remove: ov.kw_remove,
             });
         }
+        Kind::Spell if c.id == Card::Dispell => {
+            gs.stack.iter_mut().find(|pending| pending.uid == ti.uid).unwrap().negated = true;
+            gs.move_to_graveyard(c.owner, c);
+        }
         Kind::Spell => match d.spell_subtype {
             SpellSubtype::Node => {
                 gs.players[pidx].nodes.push(Permanent { uid: c.uid, id: c.id, owner: pidx,
@@ -2176,9 +2199,9 @@ fn resolve_stack_item<P0: Policy, P1: Policy>(gs: &mut GameState, item: StackIte
             }
             SpellSubtype::None => {
                 // Cast costs and Corrupt triggers were processed before resolution.
-                gs.resolving_cast_speed = item.cast_speed;
+                let previous_speed = std::mem::replace(&mut gs.resolving_cast_speed, item.cast_speed);
                 card_hooks(c.id).on_resolve(gs, pidx, c.uid, ti, a0, a1);
-                gs.resolving_cast_speed = 0;
+                gs.resolving_cast_speed = previous_speed;
                 // Token spells (Prismatic Crystal) vanish rather than going to the graveyard.
                 // Entropic Reversal exiles itself (per card text / flag).
                 if d.is_token {

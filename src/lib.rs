@@ -153,11 +153,6 @@ fn flags_from_dict(d: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>) -> Flags {
             f.eternal_slumber_mode = if s.contains("opp_only") { 0 } else { 1 };
         }
     }
-    if let Ok(Some(v)) = d.get_item("flash_of_knowledge_mode") {
-        if let Ok(s) = v.extract::<String>() {
-            f.flash_of_knowledge_mode = if s == "interrupt_1" { 0 } else { 1 };
-        }
-    }
     f
 }
 

@@ -192,7 +192,7 @@ mod rules {
             gs.players[1].vitality = 4;
             give(&mut gs, 1, "Alpha Defender");
             let cost = give(&mut gs, 1, "Mana Shield");
-            attack(&mut gs, &NoResp, defender);
+            open_combat(&mut gs, defender);
             assert_eq!(gs.winner, None);
             assert_eq!(gs.players[1].vitality, 4);
             assert_eq!(gs.players[1].sources_tapped, 6);
@@ -274,6 +274,130 @@ mod rules {
         }
     }
 
+    /// Open pre-blocker priority with a Fast play. An attacker who passes
+    /// immediately sends combat straight to blocker assignment.
+    fn open_combat(gs: &mut GameState, defender: &dyn Policy) {
+        give(gs, 0, "Flash of Knowledge");
+        let opener = CombatScript { play: Action::play(gs.players[0].hand.len() - 1), before: true, block: None };
+        attack(gs, &opener, defender);
+    }
+
+    #[test]
+    fn instant_pass_resolves_only_instants_and_returns_priority_to_opener() {
+        use std::cell::Cell;
+
+        struct Defender(Cell<u8>);
+        impl Policy for Defender {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+                let step = self.0.get();
+                self.0.set(step + 1);
+                match step {
+                    0 => Some(Action::play(0)), // off-turn Flash starts the Instant stack
+                    1 => {
+                        assert_eq!(gs.stack.len(), 3); // Fast, Flash, Crystal
+                        assert!(crate::engine::legal_cast_speed(gs, pidx, Card::Banish).is_none());
+                        None // one pass resolves both Instants
+                    }
+                    2 => {
+                        assert_eq!(gs.stack.len(), 1); // Fast opener remains
+                        assert_eq!(gs.players[pidx].hand.len(), 2); // Flash resolved
+                        assert_eq!(gs.players[1 - pidx].floating_colored, 1); // Crystal resolved
+                        None
+                    }
+                    _ => panic!("unexpected extra response window"),
+                }
+            }
+        }
+        let mut gs = dummy();
+        give(&mut gs, 0, "Flash of Knowledge");
+        give(&mut gs, 0, "Prismatic Crystal");
+        give(&mut gs, 1, "Flash of Knowledge");
+        let defender = Defender(Cell::new(0));
+        apply_action(&mut gs, 0, Action::play(0), &Respond(Action::play(0)), &defender);
+        assert_eq!(defender.0.get(), 3);
+        assert_eq!(gs.players[0].hand.len(), 2);
+        assert_eq!(gs.players[1].sources_tapped, 1);
+        assert!(gs.stack.is_empty());
+    }
+
+    #[test]
+    fn dispell_can_negate_death_ward_revealed_during_combat_damage() {
+        struct DispelWard;
+        impl Policy for DispelWard {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn cast_dispell(&self, _: &GameState, _: usize, card: CardId) -> bool { card == Card::DeathWard }
+        }
+        for disarm in [false, true] {
+            let mut gs = dummy();
+            gs.active_player = 1;
+            let ward = give(&mut gs, 1, "Death Ward");
+            play(&mut gs, 1, ward, 0);
+            gs.active_player = 0;
+            gs.players[1].vitality = 4;
+            place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
+            if disarm { give(&mut gs, 0, "Dispell"); }
+            attack(&mut gs, &DispelWard, &NoResp);
+            assert_eq!(gs.winner, disarm.then_some(0));
+            assert!(gs.players[1].runes.is_empty());
+            assert!(gs.players[1].graveyard.iter().any(|c| c.uid == ward));
+            assert!(gs.stack.is_empty());
+        }
+    }
+
+    #[test]
+    fn death_ward_reveal_leaves_lower_plays_visible_and_can_be_banished() {
+        struct Reply;
+        impl Policy for Reply {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+                use crate::state::StackKind;
+                let top = gs.stack.last()?;
+                if let StackKind::RevealRune(uid) = top.kind {
+                    assert_eq!(gs.stack[0].card.as_ref().unwrap().id, Card::FlashOfKnowledge);
+                    return gs.players[pidx].hand.iter().position(|c| c.id == Card::Banish)
+                        .map(|i| Action::play_at(i, uid, (1 - pidx) as i32, 6, 0));
+                }
+                gs.players[pidx].hand.iter().position(|c| c.id == Card::Flurry).map(Action::play)
+            }
+        }
+        let mut gs = dummy();
+        let ward = give(&mut gs, 0, "Death Ward");
+        play(&mut gs, 0, ward, 0);
+        gs.players[0].sources_tapped = 0;
+        gs.players[0].vitality = 1;
+        give(&mut gs, 0, "Flash of Knowledge");
+        give(&mut gs, 1, "Flurry");
+        give(&mut gs, 1, "Banish");
+        apply_action(&mut gs, 0, Action::play(0), &NoResp, &Reply);
+        assert_eq!(gs.players[0].vitality, 1); // The revealed effect survives its source.
+        assert!(gs.players[0].runes.is_empty());
+        assert!(gs.players[0].exile.iter().any(|c| c.uid == ward));
+        assert!(!gs.players[0].graveyard.iter().any(|c| c.uid == ward));
+        assert_eq!(gs.players[0].hand.len(), 2); // The suspended Flash later resolves.
+    }
+
+    #[test]
+    fn sand_monster_interrupt_opener_can_act_again_before_resolution_resumes() {
+        struct SandThenFlurry;
+        impl Policy for SandThenFlurry {
+            fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
+            fn sand_monster(&self, _: &GameState, _: usize, spell: CardId) -> bool { spell == Card::FlashOfKnowledge }
+            fn respond_to_stack(&self, gs: &GameState, pidx: usize) -> Option<Action> {
+                if !gs.players[pidx].board.iter().any(|p| p.id == Card::SandMonster) { return None; }
+                gs.players[pidx].hand.iter().position(|c| c.id == Card::Flurry).map(Action::play)
+            }
+        }
+        let mut gs = dummy();
+        let flash = give(&mut gs, 0, "Flash of Knowledge");
+        give(&mut gs, 1, "Sand Monster");
+        give(&mut gs, 1, "Flurry");
+        apply_action(&mut gs, 0, Action::play(0), &NoResp, &SandThenFlurry);
+        assert_eq!(gs.players[0].vitality, 29);
+        assert_eq!(gs.players[0].main_deck[0].uid, flash);
+        assert!(gs.stack.is_empty());
+    }
+
     struct Respond(Action);
     impl Policy for Respond {
         fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
@@ -319,7 +443,7 @@ mod rules {
     }
 
     #[test]
-    fn off_turn_fast_play_needs_a_pending_stack_during_combat() {
+    fn attacker_pass_advances_directly_to_blockers() {
         let mut gs = dummy();
         let attacker = place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
         let flurry = give(&mut gs, 1, "Flurry");
@@ -337,7 +461,9 @@ mod rules {
         struct FastDefender(u32);
         impl Policy for FastDefender {
             fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
-            fn respond_to_stack(&self, _: &GameState, _: usize) -> Option<Action> { Some(Action::play(0)) }
+            fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], _: bool, actions: &[Action]) -> usize {
+                actions.iter().position(|a| *a == Action::play(0)).unwrap_or(0)
+            }
             fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
                 assert_eq!(gs.stack.len(), 2);
                 assert_eq!(gs.players[p].board[0].uid, self.0);
@@ -365,9 +491,10 @@ mod rules {
         impl Policy for Beta {
             fn choose_action(&self, _: &GameState, _: usize, _: &[Action]) -> usize { 0 }
             fn choose_combat_play(&self, _: &GameState, _: usize, _: &[AttackerInfo], before: bool, actions: &[Action]) -> usize {
-                assert!(before);
-                assert!(!actions.contains(&Action::play(0))); // Mana Shield is now Fast on an empty stack.
-                actions.iter().position(|a| *a == Action::play(1)).unwrap()
+                if !before { return 0; }
+                let Some(beta) = actions.iter().position(|a| *a == Action::play(1)) else { return 0; };
+                assert!(actions.contains(&Action::play(0))); // Mana Shield is Fast over the opener.
+                beta
             }
             fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
                 assert_eq!(gs.players[p].board[0].name(), "Beta Defender");
@@ -380,7 +507,7 @@ mod rules {
         place(&mut gs, 0, "Greedy Goblin", 4, 4, 0, false);
         give(&mut gs, 1, "Mana Shield");
         give(&mut gs, 1, "Beta Defender");
-        attack(&mut gs, &NoResp, &Beta);
+        open_combat(&mut gs, &Beta);
         assert_eq!(gs.players[1].vitality, 30);
         assert_eq!(gs.players[1].sources_tapped, 2);
         assert_eq!(gs.players[1].hand[0].name(), "Mana Shield");
@@ -395,7 +522,7 @@ mod rules {
                 if before { actions.iter().position(|a| *a == Action::play(0)).unwrap_or(0) } else { 0 }
             }
             fn choose_blocks(&self, gs: &GameState, p: usize, _: &[AttackerInfo]) -> Vec<Option<u32>> {
-                assert!(gs.stack.is_empty());
+                assert_eq!(gs.stack.len(), 1); // Only the Fast opener remains.
                 assert_eq!(gs.players[p].board.len(), 2);
                 vec![Some(gs.players[p].board[0].uid)]
             }
@@ -404,7 +531,7 @@ mod rules {
         gs.players[1].vitality = 4;
         place(&mut gs, 0, "Greedy Goblin", 4, 3, 0, false);
         give(&mut gs, 1, "Mana Shield");
-        attack(&mut gs, &NoResp, &Shields);
+        open_combat(&mut gs, &Shields);
         assert_eq!(gs.players[1].vitality, 4);
         assert_eq!(gs.players[1].board.len(), 1);
         assert_eq!(gs.players[1].sources_tapped, 4);
@@ -419,7 +546,11 @@ mod rules {
         gs.players[1].board[0].vitality -= 1; // damaged, not unkillably healthy
         let decap = give(&mut gs, 0, "Decapitate");
         let a = CombatScript { play: Action::play_target(0, blocker), before: false, block: None };
-        let d = CombatScript { play: Action::Pass, before: false, block: Some(blocker) };
+        give(&mut gs, 1, "Banish");
+        let arena = give(&mut gs, 0, "Warped Reality");
+        play(&mut gs, 0, arena, 0);
+        let response = Action::play_at(0, arena, 0, 5, 0);
+        let d = CombatScript { play: response, before: false, block: Some(blocker) };
         attack(&mut gs, &a, &d);
         assert!(gs.find_patron(blocker).is_none());
         assert_eq!(gs.players[0].graveyard[0].uid, decap);
@@ -440,7 +571,11 @@ mod rules {
                 std::sync::Arc::make_mut(&mut gs.overrides).insert(id("Flame Spear"), crate::state::CardOverride { speed: Some(1), ..Default::default() });
             }
             let a = CombatScript { play: Action::play_target(0, blocker), before: false, block: None };
-            let d = CombatScript { play: Action::Pass, before: false, block: Some(blocker) };
+            give(&mut gs, 1, "Banish");
+            let arena = give(&mut gs, 0, "Warped Reality");
+            play(&mut gs, 0, arena, 0);
+            let response = Action::play_at(0, arena, 0, 5, 0);
+            let d = CombatScript { play: response, before: false, block: Some(blocker) };
             attack(&mut gs, &a, &d);
             assert_eq!(gs.players[1].vitality, if fast { 24 } else { 30 }); // 4 combat + 2 excess when Fast
             assert_eq!(gs.players[0].hand.len(), usize::from(!fast));
@@ -977,7 +1112,7 @@ mod rules {
         let slice = Action::play_target(hi, hl);
         apply_action(&mut gs, 1, slice, &NoResp, &NoResp);
         assert!(gs.find_patron(hl).is_some()); // no open window
-        attack(&mut gs, &NoResp, &CombatScript { play: slice, before: true, block: None });
+        attack(&mut gs, &NoResp, &CombatScript { play: slice, before: false, block: None });
         assert!(!gs.players[0].board.iter().any(|p| p.uid == hl));
         assert_eq!(gs.players[1].floating_colored, 1); // out of turn -> refund 1
     }
@@ -1072,7 +1207,7 @@ mod rules {
             let atk_uid = place(&mut gs, 0, "Alpha Defender", 6, 6, 0, false);
             give(&mut gs, 1, "Prismatic Crystal");
             give(&mut gs, 1, "Beta Defender");
-            attack(&mut gs, &NoResp, defender);
+            open_combat(&mut gs, defender);
             assert_eq!(gs.winner, None);
             assert_eq!(gs.players[1].vitality, 6);
             assert!(gs.find_patron(atk_uid).is_some());

@@ -368,11 +368,10 @@ pub struct Flags {
     pub sentinel_targets_sleeping: bool,
     pub vanguard_enrage_vindicator: bool,
     pub outrider_bonus_cleaving: bool,
-    // sand_monster_return_mode / eternal_slumber_mode / flash_of_knowledge_mode
+    // sand_monster_return_mode / eternal_slumber_mode
     // are string enums in Python; encode as small ints.
     pub sand_monster_return_mode: u8, // 0 hand_slow_0, 1 deck_top_0, 2 deck_top_normal
     pub eternal_slumber_mode: u8,     // 0 opp_only, 1 all
-    pub flash_of_knowledge_mode: u8,  // 0 interrupt_1, 1 opp_turn_2
 }
 
 impl Default for Flags {
@@ -396,7 +395,6 @@ impl Default for Flags {
             outrider_bonus_cleaving: false,
             sand_monster_return_mode: 2,
             eternal_slumber_mode: 0,
-            flash_of_knowledge_mode: 0,
         }
     }
 }
@@ -509,7 +507,6 @@ pub struct StackItem {
     pub negated: bool,
     pub kind: StackKind,
     pub card: Option<CardInst>,
-    pub patron_uid: u32,       // for Ability items
     pub target_uid: u32,
     pub target_pidx: i32,
     pub target_kind: u8,
@@ -522,7 +519,8 @@ pub struct StackItem {
 #[derive(Clone, Copy, PartialEq)]
 pub enum StackKind {
     PlayCard,
-    Ability,
+    RevealRune(u32), // revealed permanent stays in play until responses finish
+    Ability(CardId, u32), // source card and patron UID
 }
 
 impl GameState {

@@ -34,7 +34,7 @@ impl CardHooks for Flurry {
                     gs.apply_patron_damage_with(oidx, i, 1, false, a0, a1);
                 }
             }
-            gs.apply_hero_damage(oidx, 1);
+            gs.apply_hero_damage_with(oidx, 1, &a0, &a1);
         }
     }
 }
@@ -84,7 +84,7 @@ impl CardHooks for FlameSpear {
             if excess > 0 {
                 // Cleaving always hits the caster's opponent, even on a friendly target.
                 let opp = 1 - pidx;
-                gs.apply_hero_damage(opp, excess + h);
+                gs.apply_hero_damage_with(opp, excess + h, &a0, &a1);
             }
         }
     }
@@ -223,7 +223,7 @@ impl CardHooks for ChainedDragon {
         let pol = if pidx == 0 { a0 } else { a1 };
         let (is_hero, tgt_pidx, tgt_uid) = pol.chained_dragon_target(gs, pidx, d);
         if is_hero {
-            gs.apply_hero_damage(tgt_pidx, d);
+            gs.apply_hero_damage_with(tgt_pidx, d, &a0, &a1);
         } else if let Some((tp, i)) = board_idx(gs, tgt_uid) {
             gs.apply_patron_damage_with(tp, i, d, true, a0, a1);
         }
@@ -300,7 +300,7 @@ impl CardHooks for TimePassage {
         let dmg = gs.flags.time_passage_dmg;
         if t.mode == 1 {
             if t.kind == 2 {
-                gs.apply_hero_damage(t.pidx as usize, dmg);
+                gs.apply_hero_damage_with(t.pidx as usize, dmg, &a0, &a1);
             } else if let Some((tp, i)) = board_idx(gs, t.uid) {
                 if gs.players[tp].board[i].can_be_targeted_by_spell(false) {
                     gs.apply_patron_damage_with(tp, i, dmg, false, a0, a1);
@@ -522,7 +522,7 @@ impl CardHooks for MeteorShower {
                 gs.apply_patron_damage_with(opp, i, dmg, true, a0, a1);
             }
         }
-        gs.apply_hero_damage(opp, dmg);
+        gs.apply_hero_damage_with(opp, dmg, &a0, &a1);
     }
 }
 

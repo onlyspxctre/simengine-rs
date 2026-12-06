@@ -955,8 +955,7 @@ pub fn heuristic_respond_to_stack(gs: &GameState, pidx: usize) -> Option<Action>
     let opp = 1 - pidx;
     let p_opp = &gs.players[opp];
     let h = gs.hardened_amount();
-    let opp_on_stack = gs.stack.iter().any(|s| s.controller != pidx);
-    let can_fok_window = pidx != gs.active_player || opp_on_stack;
+    let can_fok_window = pidx != gs.active_player;
     let opp_top = pidx != gs.active_player && top.controller == opp;
 
     // 0. Prismatic Crystal to unlock Flash of Knowledge or Banish on opponent's turn.
@@ -1168,16 +1167,11 @@ fn hold_mana_budget(gs: &GameState, pidx: usize) -> i32 {
 
     if p.color == Faction::Arcadia {
         let mut hold = 0;
-        let (fok_min_src, fok_hold) = if gs.flags.flash_of_knowledge_mode == 0 {
-            (2, 1)
-        } else {
-            (4, 2)
-        };
         if p.hand.iter().any(|c| c.id == Card::FlashOfKnowledge)
-            && p.sources_total >= fok_min_src
+            && p.sources_total >= 2
             && p.hand.len() <= 7
         {
-            hold = hold.max(fok_hold);
+            hold = hold.max(1);
         }
         if p.hand.iter().any(|c| c.id == Card::ManaSlice)
             && (opp_has_board || p_opp.color == Faction::Legion)

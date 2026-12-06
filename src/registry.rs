@@ -61,7 +61,7 @@ impl CardHooks for Vanilla {}
 pub struct TargetInfo {
     pub uid: u32,
     pub pidx: i32,   // -1 if unused
-    pub kind: u8,    // 0 none, 1 patron, 2 hero, 3 weapon, 4 node, 5 arena, 6 rune, 7 gy_spell
+    pub kind: u8,    // 0 none, 1 patron, 2 hero, 3 weapon, 4 node, 5 arena, 6 rune, 7 gy_spell, 8 stack_spell, 9 stack_permanent
     pub mode: u8,    // card-specific sub-mode (e.g. Time Passage damage vs heal)
     pub extra: [u32; 2],
 }
